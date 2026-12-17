@@ -39,7 +39,12 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    """创建表结构（需在 import models 之后调用）。"""
+    """创建表结构（需在 import models 之后调用），并在 POSIX 上收紧数据库文件权限。"""
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    if os.name == "posix" and _db_file.exists():
+        try:
+            os.chmod(_db_file, 0o600)
+        except OSError:
+            pass

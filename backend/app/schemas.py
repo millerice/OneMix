@@ -79,7 +79,7 @@ class CreateJobBody(BaseModel):
 
 class JobStatusOut(BaseModel):
     id: str
-    status: Literal["pending", "running", "completed", "failed"]
+    status: Literal["pending", "running", "completed", "failed", "cancelled"]
     progress: int = 0
     total: int = 0
     error: Optional[str] = None

@@ -37,6 +37,13 @@ export default function Home() {
         open={app.showSettings}
         onOpenChange={app.setShowSettings}
         serverSettings={app.serverSettings}
+        authRequired={app.authRequired}
+        authenticated={app.authenticated}
+        accessToken={app.accessToken}
+        accessTokenInput={app.accessTokenInput}
+        setAccessTokenInput={app.setAccessTokenInput}
+        onSaveAccessToken={app.onSaveAccessToken}
+        onClearAccessToken={app.onClearAccessToken}
         apiKey={app.apiKey}
         setApiKey={app.setApiKey}
         arkKey={app.arkKey}

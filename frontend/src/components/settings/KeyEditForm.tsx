@@ -19,6 +19,7 @@ type KeyEditFormProps = {
   onClear: () => void | Promise<void>;
   busy: boolean;
   placeholder: string;
+  label?: string;
 };
 
 export function KeyEditForm({
@@ -28,6 +29,7 @@ export function KeyEditForm({
   onClear,
   busy,
   placeholder,
+  label = "API Key",
 }: KeyEditFormProps) {
   const form = useForm<KeyFormValues>({
     resolver: zodResolver(keySchema),
@@ -47,7 +49,7 @@ export function KeyEditForm({
       })}
     >
       <div className="space-y-2">
-        <Label htmlFor={placeholder}>API Key</Label>
+        <Label htmlFor={placeholder}>{label}</Label>
         <Input
           id={placeholder}
           type="password"

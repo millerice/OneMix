@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import json
-import re
 import time
-import io
+import hashlib
 import logging
-import base64
-import mimetypes
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Optional
 
@@ -19,144 +18,67 @@ from dashscope.aigc.image_generation import ImageGeneration
 from dashscope.api_entities.dashscope_response import Message
 from dashscope.utils.oss_utils import OssUtils
 from onemix.services import prompt_templates as prompts
-
-VL_MODEL_DEFAULT = "qwen-vl-plus"
-# 关键信息提取：轻量快模型
-EXTRACT_TEXT_MODEL = "qwen-flash"
-# 纯文本改写/翻译仍用 qwen-max；提示词规划改为 VL，可结合参考图
-PLANNER_TEXT_MODEL = "qwen-max"
-PLANNER_VL_MODEL = VL_MODEL_DEFAULT
-# 规划时最多送入 VL 的白底参考图张数（控制成本与上下文）
-PLANNER_MAX_REF_IMAGES = 8
-# 万相-图像背景生成（需 RGBA 主体图 + HTTP 异步任务）
-BG_GENERATION_MODEL = "wanx-background-generation-v2"
-T2I_MODEL_DEFAULT = "wanx2.1-t2i-turbo"
-DOUBAO_SEEDREAM_MODEL = "doubao-seedream-5-0-260128"
-DOUBAO_SEEDREAM_MODELS: dict[str, str] = {
-    # 历史别名 → 5.0 lite
-    "doubao_seedream_5": "doubao-seedream-5-0-260128",
-    "doubao_seedream_5_lite": "doubao-seedream-5-0-260128",
-    "doubao_seedream_5_pro": "doubao-seedream-5-0-pro-260628",
-    "doubao_seedream_4_5": "doubao-seedream-4-5-251128",
-    "doubao_seedream_4_0": "doubao-seedream-4-0-250828",
-}
-DOUBAO_SEEDANCE_MODEL = "doubao-seedance-2-0-mini-260615"
-DOUBAO_SEEDANCE_MODELS: dict[str, str] = {
-    "doubao_seedance_2_mini": "doubao-seedance-2-0-mini-260615",
-    "doubao_seedance_2_fast": "doubao-seedance-2-0-fast-260128",
-    "doubao_seedance_2": "doubao-seedance-2-0-260128",
-}
-QWEN_IMAGE_MODELS: dict[str, str] = {
-    "qwen_image_2_0_pro": "qwen-image-2.0-pro",
-    "qwen_image_2_0_pro_2026_06_22": "qwen-image-2.0-pro-2026-06-22",
-    "qwen_image_2_0": "qwen-image-2.0",
-    # 历史策略（前端已下线，保留后端兼容）
-    "qwen_z_image_turbo": "z-image-turbo",
-    "qwen_wan27_image_pro": "wan2.7-image-pro",
-}
-ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
-BG_CREATE_URL = (
-    "https://dashscope.aliyuncs.com/api/v1/services/aigc/background-generation/generation/"
+from onemix.services.plan_parsing import (  # noqa: F401
+    _extract_json_from_text,
+    _extract_json_object,
+    _extract_rows_from_scheme_list,
+    _fallback_slot_prompts,
+    _has_chinese,
+    _normalize_prompt_len_zh,
+    _parse_slot_plan_json,
+    _parse_slot_plan_lines,
+    optimize_ref_prompt_for_bg_v3,
 )
-BG_TASK_URL = "https://dashscope.aliyuncs.com/api/v1/tasks/{task_id}"
-CN_STRONG_IMAGE_MODELS = {BG_GENERATION_MODEL, T2I_MODEL_DEFAULT}
+from onemix.services.postprocess import (  # noqa: F401
+    check_pure_white_background,
+    download_image,
+    enforce_file_size_jpg,
+    ensure_pure_white_background,
+    export_image_as_jpg,
+    local_image_to_data_url,
+    postprocess_main_image,
+    postprocess_to_size,
+    rgba_base_from_white_product_image,
+)
+from onemix.services.size_profiles import (  # noqa: F401
+    _STRATEGY_SIZE_PROFILES,
+    _SizeChoice,
+    _profile_for_strategy,
+    format_model_size,
+    resolve_generation_size_for_strategy,
+    resolve_pixel_wh,
+)
+from onemix.services.strategies import (  # noqa: F401
+    ARK_BASE_URL,
+    BG_CREATE_URL,
+    BG_GENERATION_MODEL,
+    BG_TASK_URL,
+    CN_STRONG_IMAGE_MODELS,
+    DOUBAO_SEEDANCE_MODEL,
+    DOUBAO_SEEDANCE_MODELS,
+    DOUBAO_SEEDREAM_MODEL,
+    DOUBAO_SEEDREAM_MODELS,
+    EXTRACT_TEXT_MODEL,
+    PLANNER_MAX_REF_IMAGES,
+    PLANNER_TEXT_MODEL,
+    PLANNER_VL_MODEL,
+    QWEN_IMAGE_MODELS,
+    T2I_MODEL_DEFAULT,
+    TAOBAO_MAIN_RECOMMENDED,
+    VL_MODEL_DEFAULT,
+    is_doubao_strategy,
+    is_qwen_image_strategy,
+    is_seedance_strategy,
+    qwen_family_supports_image_to_image,
+    resolve_doubao_model,
+    resolve_qwen_image_model,
+    resolve_seedance_model,
+    seedream_supports_image_to_image,
+    strategy_requires_ark,
+    strategy_requires_dashscope_for_gen,
+)
+
 logger = logging.getLogger(__name__)
-
-
-def seedream_supports_image_to_image(model_id: str) -> bool:
-    """是否支持图生图（image 参考图）。纯 T2I / Seedream 3.x 等排除。"""
-    mid = (model_id or "").lower()
-    if "seedream" not in mid:
-        return False
-    if "-t2i" in mid or "_t2i" in mid or ".t2i" in mid:
-        return False
-    if "seedream-3" in mid or "seedream_3" in mid:
-        return False
-    return (
-        "seedream-4" in mid
-        or "seedream_4" in mid
-        or "seedream-5" in mid
-        or "seedream_5" in mid
-    )
-
-
-def qwen_family_supports_image_to_image(model_id: str) -> bool:
-    """千问/万相侧是否支持图生图或图像编辑入参。"""
-    mid = (model_id or "").lower()
-    if mid.startswith("qwen-image"):
-        return True
-    if mid.startswith("wan") and "t2i" not in mid:
-        return True
-    return False
-
-
-def is_doubao_strategy(strategy: str) -> bool:
-    if strategy in DOUBAO_SEEDREAM_MODELS:
-        return True
-    # 同步自 ARK /models 的动态策略：ark:<model_id>（仅图生图）
-    if strategy.startswith("ark:"):
-        mid = strategy[4:].strip()
-        return seedream_supports_image_to_image(mid)
-    return False
-
-
-def is_seedance_strategy(strategy: str) -> bool:
-    if strategy in DOUBAO_SEEDANCE_MODELS:
-        return True
-    if strategy.startswith("ark:"):
-        mid = strategy[4:].strip().lower()
-        return "seedance" in mid
-    return False
-
-
-def resolve_seedance_model(strategy: str) -> str:
-    if strategy.startswith("ark:"):
-        mid = strategy[4:].strip()
-        if not mid:
-            raise RuntimeError("动态 Seedance 策略缺少 model id")
-        return mid
-    return DOUBAO_SEEDANCE_MODELS.get(strategy) or DOUBAO_SEEDANCE_MODEL
-
-
-def is_qwen_image_strategy(strategy: str) -> bool:
-    if strategy in QWEN_IMAGE_MODELS:
-        return True
-    if strategy.startswith("ds:"):
-        mid = strategy[3:].strip()
-        return qwen_family_supports_image_to_image(mid)
-    return False
-
-
-def resolve_doubao_model(strategy: str) -> str:
-    if strategy.startswith("ark:"):
-        mid = strategy[4:].strip()
-        if not mid:
-            raise RuntimeError("动态豆包策略缺少 model id")
-        return mid
-    return DOUBAO_SEEDREAM_MODELS.get(strategy) or DOUBAO_SEEDREAM_MODEL
-
-
-def resolve_qwen_image_model(strategy: str) -> str:
-    if strategy.startswith("ds:"):
-        mid = strategy[3:].strip()
-        if not mid:
-            raise RuntimeError("动态千问策略缺少 model id")
-        return mid
-    mid = QWEN_IMAGE_MODELS.get(strategy)
-    if not mid:
-        raise RuntimeError(f"未知千问生图策略: {strategy}")
-    return mid
-
-
-def strategy_requires_ark(strategy: str) -> bool:
-    return is_doubao_strategy(strategy) or is_seedance_strategy(strategy)
-
-
-def strategy_requires_dashscope_for_gen(strategy: str) -> bool:
-    """生图阶段是否需要 DashScope Key（规划阶段通常仍需要）。"""
-    return strategy in ("background_v2", "mixed_auto", "t2i_turbo") or is_qwen_image_strategy(
-        strategy
-    )
 
 
 # model_id → 精选策略值（不含历史别名，避免一对多冲突）
@@ -495,7 +417,6 @@ def list_dashscope_qwen_image_models(*, api_key: str) -> list[dict[str, Any]]:
     return out
 
 
-TAOBAO_MAIN_RECOMMENDED = (1440, 1440)
 TAOBAO_MAIN_MIN = (800, 800)
 
 
@@ -561,35 +482,6 @@ def competitor_to_prompt(*, api_key: str, image_paths: list[Path]) -> str:
     )
 
 
-def _extract_json_object(raw: str) -> dict[str, Any]:
-    txt = (raw or "").strip()
-    if not txt:
-        raise RuntimeError("模型未返回内容")
-    # 直接 JSON
-    try:
-        obj = json.loads(txt)
-        if isinstance(obj, dict):
-            return obj
-    except json.JSONDecodeError:
-        pass
-
-    # markdown 代码块
-    m = re.search(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", txt, flags=re.IGNORECASE)
-    if m:
-        obj = json.loads(m.group(1))
-        if isinstance(obj, dict):
-            return obj
-
-    # 回退：首个大括号片段
-    s = txt.find("{")
-    e = txt.rfind("}")
-    if s >= 0 and e > s:
-        obj = json.loads(txt[s : e + 1])
-        if isinstance(obj, dict):
-            return obj
-    raise RuntimeError("无法解析关键信息提取 JSON")
-
-
 def extract_key_info_from_text(*, api_key: str, text: str) -> dict[str, Any]:
     content = (text or "").strip()
     if not content:
@@ -645,10 +537,6 @@ def _generation_text(
         if isinstance(c, str):
             return c.strip()
     raise RuntimeError("无法解析规划模型输出")
-
-
-def _has_chinese(text: str) -> bool:
-    return bool(re.search(r"[\u4e00-\u9fff]", text or ""))
 
 
 def prompt_for_image_model(
@@ -814,11 +702,6 @@ def plan_background_prompts_for_slots(
     return _normalize_slot_prompts_to_chinese(api_key=api_key, rows=fb)
 
 
-def _normalize_prompt_len_zh(text: str) -> str:
-    """仅清理多余空白，不做长度截断或补齐。"""
-    return " ".join((text or "").strip().split())
-
-
 def _normalize_slot_prompts_to_chinese(
     *, api_key: str, rows: list[tuple[str, int, str]]
 ) -> list[tuple[str, int, str]]:
@@ -848,15 +731,6 @@ def _normalize_prompt_to_chinese(*, api_key: str, text: str) -> str:
         return _normalize_prompt_len_zh(line or src)
     except Exception:  # noqa: BLE001
         return src
-
-
-def optimize_ref_prompt_for_bg_v3(text: str) -> str:
-    """
-    针对 wanx-background-generation-v2(v3) 优化背景提示词：
-    - 保持提示词短语化、可执行；
-    - 仅清理空白，不做截断。
-    """
-    return " ".join((text or "").strip().split())
 
 
 def plan_single_slot_prompt(
@@ -925,246 +799,56 @@ def plan_single_slot_prompt(
     return _normalize_prompt_len_zh(line)
 
 
-def _parse_slot_plan_lines(
-    raw: str, n_main: int, n_detail: int, n_video: int = 0
-) -> Optional[list[tuple[str, int, str]]]:
-    rows: list[tuple[str, int, str]] = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        if len(parts) < 3:
-            parts = line.split("|", 2)
-        if len(parts) < 3:
-            continue
-        kind = parts[0].strip().upper()
-        try:
-            idx = int(parts[1].strip())
-        except ValueError:
-            continue
-        text = parts[2].strip()
-        if kind not in ("MAIN", "DETAIL", "VIDEO") or not text:
-            continue
-        if kind == "MAIN":
-            k = "main"
-        elif kind == "VIDEO":
-            k = "video"
-        else:
-            k = "detail"
-        rows.append((k, idx, text))
-    mains = [(k, i, t) for k, i, t in rows if k == "main"]
-    dets = [(k, i, t) for k, i, t in rows if k == "detail"]
-    vids = [(k, i, t) for k, i, t in rows if k == "video"]
-    if len(mains) != n_main or len(dets) != n_detail or len(vids) != n_video:
-        return None
-    mains.sort(key=lambda x: x[1])
-    dets.sort(key=lambda x: x[1])
-    vids.sort(key=lambda x: x[1])
-    if [i for _, i, _ in mains] != list(range(1, n_main + 1)):
-        return None
-    if [i for _, i, _ in dets] != list(range(1, n_detail + 1)):
-        return None
-    if [i for _, i, _ in vids] != list(range(1, n_video + 1)):
-        return None
-    return mains + dets + vids
+_OSS_CACHE_LOCK = threading.Lock()
+_OSS_URL_CACHE: OrderedDict[tuple[str, str, str], tuple[str, float]] = OrderedDict()
+_OSS_CACHE_MAX_SIZE = 512
+_OSS_CACHE_DEFAULT_TTL_SEC = 12 * 3600
 
 
-def _parse_slot_plan_json(
-    raw: str, n_main: int, n_detail: int, n_video: int = 0
-) -> Optional[list[tuple[str, int, str]]]:
-    obj = _extract_json_from_text(raw)
-    if not isinstance(obj, dict):
-        return None
-
-    out: list[tuple[str, int, str]] = []
-    if n_main > 0:
-        mains = obj.get("主图背景创意方案")
-        rows = _extract_rows_from_scheme_list(mains, kind="main")
-        if rows is None or len(rows) != n_main:
-            return None
-        out.extend(rows)
-
-    if n_detail > 0:
-        details = obj.get("详情页背景创意方案")
-        rows = _extract_rows_from_scheme_list(details, kind="detail")
-        if rows is None or len(rows) != n_detail:
-            return None
-        out.extend(rows)
-
-    if n_video > 0:
-        videos = obj.get("视频创意方案")
-        rows = _extract_rows_from_scheme_list(videos, kind="video")
-        if rows is None or len(rows) != n_video:
-            return None
-        out.extend(rows)
-
-    if n_main > 0:
-        idxs = sorted(i for k, i, _ in out if k == "main")
-        if idxs != list(range(1, n_main + 1)):
-            return None
-    if n_detail > 0:
-        idxs = sorted(i for k, i, _ in out if k == "detail")
-        if idxs != list(range(1, n_detail + 1)):
-            return None
-    if n_video > 0:
-        idxs = sorted(i for k, i, _ in out if k == "video")
-        if idxs != list(range(1, n_video + 1)):
-            return None
-    return out
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def _extract_rows_from_scheme_list(items: Any, *, kind: str) -> Optional[list[tuple[str, int, str]]]:
-    if not isinstance(items, list):
-        return None
-    rows: list[tuple[str, int, str]] = []
-    for it in items:
-        if not isinstance(it, dict):
-            return None
-        try:
-            idx = int(it.get("方案编号"))
-        except (TypeError, ValueError):
-            return None
-
-        positive = str(it.get("wanx正向提示词") or "").strip()
-        if kind == "detail":
-            # 详情图：把结构化叙事字段拼入正向提示词，提升“按结构生成”的一致性。
-            detail_fields = [
-                "创意主题",
-                "场景描述",
-                "使用情境",
-                "情感诉求",
-                "视觉叙事",
-                "光影氛围",
-                "色调氛围",
-                "构图细节",
-            ]
-            extra = [str(it.get(k) or "").strip() for k in detail_fields]
-            extra_text = " ".join([x for x in extra if x])
-            text = " ".join([x for x in [positive, extra_text] if x]).strip()
-        else:
-            main_fields = ["创意主题", "背景风格", "核心视觉元素", "色彩策略", "光影策略", "构图逻辑"]
-            extra = [str(it.get(k) or "").strip() for k in main_fields]
-            extra_text = " ".join([x for x in extra if x])
-            text = " ".join([x for x in [positive, extra_text] if x]).strip()
-
-        if not text:
-            return None
-        rows.append((kind, idx, text))
-    rows.sort(key=lambda x: x[1])
-    return rows
+def clear_oss_upload_cache() -> None:
+    """清空本地 OSS 上传 URL 缓存（主要用于测试或强制刷新）。"""
+    with _OSS_CACHE_LOCK:
+        _OSS_URL_CACHE.clear()
 
 
-def _extract_json_from_text(raw: str) -> Any:
-    txt = (raw or "").strip()
-    if not txt:
-        return None
-    try:
-        return json.loads(txt)
-    except json.JSONDecodeError:
-        pass
-
-    m = re.search(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", txt, flags=re.IGNORECASE)
-    if m:
-        try:
-            return json.loads(m.group(1))
-        except json.JSONDecodeError:
-            pass
-
-    s = txt.find("{")
-    e = txt.rfind("}")
-    if s >= 0 and e > s:
-        try:
-            return json.loads(txt[s : e + 1])
-        except json.JSONDecodeError:
-            return None
-    return None
-
-
-def _fallback_slot_prompts(
-    product_name: str, n_main: int, n_detail: int, n_video: int = 0
-) -> list[tuple[str, int, str]]:
-    out: list[tuple[str, int, str]] = []
-    main_defaults = [
-        f"{product_name} 首图冲击构图，核心卖点前置，背景干净有质感，中心构图，商业质感高清。",
-        f"{product_name} 45度侧视场景图，生活化道具点缀，柔和自然光，层次分明，细节清晰。",
-        f"{product_name} 功能或赠品展示图，主体与配件整齐陈列，背景简洁，画面锐利，重点突出。",
-        f"{product_name} 包装与品质感展示，极简高端背景，柔和投影，材质细节明确，提升信任感。",
-        f"{product_name} 纯白底标准图，白底无阴影，主体居中，边缘清晰，仅保留商品主体。",
-    ]
-    for i in range(1, n_main + 1):
-        out.append(
-            (
-                "main",
-                i,
-                main_defaults[(i - 1) % len(main_defaults)],
-            )
-        )
-    detail_defaults = [
-        f"{product_name} 详情首屏海报场景，主体居中，氛围光塑形，画面通透，质感真实。",
-        f"{product_name} 详情痛点转卖点场景，形成前后对比，背景简洁，主体突出，便于表达卖点。",
-        f"{product_name} 材质工艺微距特写，纹理细节清晰，局部高光干净，突出做工品质。",
-        f"{product_name} 参数规格展示场景，信息层次清晰，排布理性，视觉秩序明确。",
-        f"{product_name} 品牌背书与服务保障场景，专业可信，整洁留白，增强购买信心。",
-    ]
-    for j in range(1, n_detail + 1):
-        out.append(
-            (
-                "detail",
-                j,
-                detail_defaults[(j - 1) % len(detail_defaults)],
-            )
-        )
-    video_defaults = [
-        f"{product_name} 电商短视频，缓慢推进镜头展示商品全貌，柔和灯光，主体居中，质感清晰。",
-        f"{product_name} 环绕运镜展示商品细节，轻柔光影变化，节奏舒缓，适合详情页视频。",
-        f"{product_name} 场景化使用镜头，从环境拉近到商品特写，氛围自然，商业质感。",
-        f"{product_name} 卖点特写短视频，微距缓慢平移，突出材质与工艺，背景干净。",
-    ]
-    for k in range(1, n_video + 1):
-        out.append(
-            (
-                "video",
-                k,
-                video_defaults[(k - 1) % len(video_defaults)],
-            )
-        )
-    return out
-
-
-def rgba_base_from_white_product_image(src: Path, dest: Path, threshold: int = 238) -> None:
-    """
-    将常见白底商品图转为 RGBA：高亮近白像素设为透明，供 wanx-background-generation-v2 的 base_image_url。
-    若抠边不理想，请用户在 PS 中导出带透明通道的主体图再上传。
-    """
-    from PIL import Image
-
-    im = Image.open(src).convert("RGB")
-    rgba = Image.new("RGBA", im.size)
-    px = im.load()
-    pr = rgba.load()
-    w, h = im.size
-    for y in range(h):
-        for x in range(w):
-            r, g, b = px[x, y]
-            if r >= threshold and g >= threshold and b >= threshold:
-                pr[x, y] = (255, 255, 255, 0)
-            else:
-                pr[x, y] = (r, g, b, 255)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    rgba.save(dest, "PNG")
-
-
-def upload_local_image_for_background(*, api_key: str, local_path: Path) -> str:
+def upload_local_image_for_background(
+    *, api_key: str, local_path: Path, cache_ttl_sec: float = _OSS_CACHE_DEFAULT_TTL_SEC
+) -> str:
     """
     上传本地 PNG 至百炼临时 OSS，返回 **oss://** 前缀地址（与上传时 model 一致）。
+    按 (api_key 摘要, model, 文件内容 SHA-256) 在内存 TTL 缓存，避免跨任务重复上传同一张图。
     公网拼接的 bucket HTTPS 链接往往无匿名读权限，会导致巡检报错
     「Don't have authorization to access the media resource」；
     后续 HTTP 调用必须带请求头 X-DashScope-OssResourceResolve: enable（见 background_generation_v2_first_url）。
     """
+    resolved = local_path.resolve()
+    use_cache = cache_ttl_sec > 0
+    cache_key: tuple[str, str, str] | None = None
+    if use_cache:
+        key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+        file_hash = _sha256_file(resolved)
+        cache_key = (key_hash, BG_GENERATION_MODEL, file_hash)
+        now = time.monotonic()
+        with _OSS_CACHE_LOCK:
+            hit = _OSS_URL_CACHE.get(cache_key)
+            if hit is not None:
+                cached_url, expires_at = hit
+                if expires_at > now:
+                    _OSS_URL_CACHE.move_to_end(cache_key)
+                    return cached_url
+                _OSS_URL_CACHE.pop(cache_key, None)
+
     oss_url, _cert = OssUtils.upload(
         model=BG_GENERATION_MODEL,
-        file_path=str(local_path.resolve()),
+        file_path=str(resolved),
         api_key=api_key,
     )
     if not oss_url:
@@ -1172,6 +856,13 @@ def upload_local_image_for_background(*, api_key: str, local_path: Path) -> str:
     s = str(oss_url).strip()
     if not s.startswith("oss://"):
         raise RuntimeError(f"主体图地址格式异常（应为 oss:// 前缀）: {s!r}")
+
+    if cache_key is not None:
+        with _OSS_CACHE_LOCK:
+            _OSS_URL_CACHE[cache_key] = (s, time.monotonic() + cache_ttl_sec)
+            _OSS_URL_CACHE.move_to_end(cache_key)
+            while len(_OSS_URL_CACHE) > _OSS_CACHE_MAX_SIZE:
+                _OSS_URL_CACHE.popitem(last=False)
     return s
 
 
@@ -1301,144 +992,6 @@ def _seedream_supports_sequential_image_generation(model_id: str) -> bool:
     if "seedream-4" in mid or "seedream-5-0" in mid or "seedream-5.0" in mid:
         return True
     return False
-
-
-# ---------------------------------------------------------------------------
-# 各模型官方 size 能力（与 frontend/src/constants/modelImageSizes.ts 对齐）
-# ---------------------------------------------------------------------------
-
-_SizeChoice = tuple[str, int, int]  # aspect, width, height
-
-
-def _choices(*items: tuple[str, int, int]) -> list[_SizeChoice]:
-    return list(items)
-
-
-_SEEDREAM_5_LITE_2K = _choices(
-    ("1:1", 2048, 2048),
-    ("4:3", 2304, 1728),
-    ("3:4", 1728, 2304),
-    ("16:9", 2848, 1600),
-    ("9:16", 1600, 2848),
-    ("3:2", 2496, 1664),
-    ("2:3", 1664, 2496),
-    ("21:9", 3136, 1344),
-)
-_SEEDREAM_5_LITE_3K = _choices(
-    ("1:1", 3072, 3072),
-    ("4:3", 3456, 2592),
-    ("3:4", 2592, 3456),
-    ("16:9", 4096, 2304),
-    ("9:16", 2304, 4096),
-    ("3:2", 3744, 2496),
-    ("2:3", 2496, 3744),
-    ("21:9", 4704, 2016),
-)
-_SEEDREAM_4_5_2K = _choices(
-    ("1:1", 2048, 2048),
-    ("4:3", 2304, 1728),
-    ("3:4", 1728, 2304),
-    ("16:9", 2560, 1440),
-    ("9:16", 1440, 2560),
-    ("3:2", 2496, 1664),
-    ("2:3", 1664, 2496),
-    ("21:9", 3024, 1296),
-)
-_SEEDREAM_4_4K = _choices(
-    ("1:1", 4096, 4096),
-    ("4:3", 4694, 3520),
-    ("3:2", 4992, 3328),
-    ("16:9", 5404, 3040),
-    ("21:9", 6198, 2656),
-)
-_SEEDREAM_4_1K = _choices(("1:1", 1024, 1024))
-_SEEDREAM_4_2K = _choices(
-    ("1:1", 2048, 2048),
-    ("4:3", 2304, 1728),
-    ("3:2", 2496, 1664),
-    ("16:9", 2560, 1440),
-    ("21:9", 3024, 1296),
-)
-_QWEN_IMAGE_2_REC = _choices(
-    ("1:1", 2048, 2048),
-    ("16:9", 2688, 1536),
-    ("9:16", 1536, 2688),
-    ("4:3", 2368, 1728),
-    ("3:4", 1728, 2368),
-)
-
-# strategy -> (size_format, default_res, default_aspect, sizes_by_res)
-# size_format: "x" | "*"
-_STRATEGY_SIZE_PROFILES: dict[str, tuple[str, str, str, dict[str, list[_SizeChoice]]]] = {
-    "doubao_seedream_5": ("x", "2K", "1:1", {"2K": _SEEDREAM_5_LITE_2K, "3K": _SEEDREAM_5_LITE_3K}),
-    "doubao_seedream_5_lite": ("x", "2K", "1:1", {"2K": _SEEDREAM_5_LITE_2K, "3K": _SEEDREAM_5_LITE_3K}),
-    "doubao_seedream_5_pro": ("x", "2K", "1:1", {"1K": _SEEDREAM_4_1K, "2K": _SEEDREAM_4_2K}),
-    "doubao_seedream_4_5": ("x", "2K", "1:1", {"2K": _SEEDREAM_4_5_2K, "4K": _SEEDREAM_4_4K}),
-    "doubao_seedream_4_0": ("x", "2K", "1:1", {"1K": _SEEDREAM_4_1K, "2K": _SEEDREAM_4_2K, "4K": _SEEDREAM_4_4K}),
-    "qwen_image_2_0_pro": ("*", "rec", "1:1", {"rec": _QWEN_IMAGE_2_REC}),
-    "qwen_image_2_0_pro_2026_06_22": ("*", "rec", "1:1", {"rec": _QWEN_IMAGE_2_REC}),
-    "qwen_image_2_0": ("*", "rec", "1:1", {"rec": _QWEN_IMAGE_2_REC}),
-}
-
-
-def _profile_for_strategy(strategy: str) -> tuple[str, str, str, dict[str, list[_SizeChoice]]]:
-    return _STRATEGY_SIZE_PROFILES.get(
-        strategy,
-        _STRATEGY_SIZE_PROFILES["doubao_seedream_5_lite"],
-    )
-
-
-def resolve_pixel_wh(
-    strategy: str | None = None,
-    resolution: str | None = None,
-    aspect_ratio: str | None = None,
-) -> tuple[int, int]:
-    """按当前策略官方推荐表解析宽高；缺省回退到该策略默认项。"""
-    sep, default_res, default_aspect, by_res = _profile_for_strategy(strategy or "")
-    _ = sep
-    res = (resolution or default_res).strip() or default_res
-    aspect = (aspect_ratio or default_aspect).strip() or default_aspect
-    choices = by_res.get(res) or by_res.get(default_res) or []
-    for a, w, h in choices:
-        if a == aspect:
-            return w, h
-    # 详情常用竖图：若请求 9:16 但当前档无此比例，回退 2:3 / 3:4
-    if aspect in ("9:16", "2:3", "3:4"):
-        by_aspect = {a: (w, h) for a, w, h in choices}
-        for prefer in ("9:16", "2:3", "3:4"):
-            if prefer in by_aspect:
-                return by_aspect[prefer]
-    if choices:
-        return choices[0][1], choices[0][2]
-    return 2048, 2048
-
-
-def format_model_size(
-    *,
-    strategy: str | None = None,
-    resolution: str | None = None,
-    aspect_ratio: str | None = None,
-) -> str:
-    sep, _, _, _ = _profile_for_strategy(strategy or "")
-    w, h = resolve_pixel_wh(strategy, resolution, aspect_ratio)
-    return f"{w}{sep}{h}"
-
-
-def resolve_generation_size_for_strategy(
-    strategy: str,
-    *,
-    resolution: str | None = None,
-    aspect_ratio: str | None = None,
-) -> str:
-    """按策略返回可直接传给模型的官方 size。"""
-    if strategy in _STRATEGY_SIZE_PROFILES or is_doubao_strategy(strategy) or is_qwen_image_strategy(strategy):
-        return format_model_size(
-            strategy=strategy, resolution=resolution, aspect_ratio=aspect_ratio
-        )
-    # 文生图等其它策略：沿用千问推荐 1:1
-    return format_model_size(
-        strategy="qwen_image_2_0", resolution=resolution, aspect_ratio=aspect_ratio
-    )
 
 
 def doubao_seedream_generate_first_url(
@@ -1732,151 +1285,6 @@ def qwen_family_generate_first_url(
         image_path=image_path,
         size=size,
     )
-
-
-def local_image_to_data_url(path: Path) -> str:
-    """将本地图片转为 data URL，供即梦 image 字段传参。"""
-    p = path.resolve()
-    if not p.is_file():
-        raise FileNotFoundError(str(p))
-    mime, _ = mimetypes.guess_type(str(p))
-    if not mime or not mime.startswith("image/"):
-        mime = "image/png"
-    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
-    return f"data:{mime};base64,{b64}"
-
-
-def download_image(url: str, dest: Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    r = requests.get(url, timeout=120)
-    r.raise_for_status()
-    dest.write_bytes(r.content)
-
-
-def postprocess_to_size(src: Path, dest: Path, width: int, height: int, fmt: str = "PNG") -> None:
-    from PIL import Image
-
-    im = Image.open(src).convert("RGBA" if fmt.upper() == "PNG" else "RGB")
-    src_w, src_h = im.size
-    if src_w <= 0 or src_h <= 0:
-        raise RuntimeError("无效源图片尺寸")
-
-    # 使用 cover 逻辑：等比缩放后居中裁切，保证目标画布被完全填满。
-    scale = max(width / float(src_w), height / float(src_h))
-    resized_w = max(1, int(round(src_w * scale)))
-    resized_h = max(1, int(round(src_h * scale)))
-    im = im.resize((resized_w, resized_h), Image.Resampling.LANCZOS)
-
-    left = max(0, (resized_w - width) // 2)
-    top = max(0, (resized_h - height) // 2)
-    right = left + width
-    bottom = top + height
-    im = im.crop((left, top, right, bottom))
-
-    canvas = Image.new("RGB" if fmt.upper() == "JPG" else "RGBA", (width, height), (255, 255, 255))
-    if im.mode == "RGBA":
-        canvas.paste(im, (0, 0), im)
-    else:
-        canvas.paste(im, (0, 0))
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if fmt.upper() == "JPG":
-        canvas.convert("RGB").save(dest, "JPEG", quality=90, optimize=True)
-    else:
-        canvas.save(dest, "PNG", optimize=True)
-
-
-def postprocess_main_image(src: Path, dest: Path, *, is_white_slot: bool = False) -> None:
-    """主图后处理：默认 1440x1440；第 5 张白底图强制纯白底并压缩范围。"""
-    from PIL import Image
-
-    w, h = TAOBAO_MAIN_RECOMMENDED
-    if is_white_slot:
-        ensure_pure_white_background(src, dest, width=w, height=h, fmt="JPG")
-        enforce_file_size_jpg(dest, min_kb=38, max_kb=300)
-        return
-    postprocess_to_size(src, dest, w, h, fmt="JPG")
-    enforce_file_size_jpg(dest, min_kb=0, max_kb=3072)
-
-
-def ensure_pure_white_background(
-    src: Path, dest: Path, *, width: int, height: int, fmt: str = "JPG"
-) -> None:
-    """将图片居中贴到纯白画布，确保背景像素为 (255,255,255)。"""
-    from PIL import Image
-
-    im = Image.open(src).convert("RGBA")
-    im.thumbnail((width, height), Image.Resampling.LANCZOS)
-    canvas = Image.new("RGB", (width, height), (255, 255, 255))
-    x = (width - im.width) // 2
-    y = (height - im.height) // 2
-    canvas.paste(im, (x, y), im)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if fmt.upper() == "JPG":
-        canvas.save(dest, "JPEG", quality=92, optimize=True)
-    else:
-        canvas.save(dest, "PNG", optimize=True)
-
-
-def check_pure_white_background(path: Path, sample_step: int = 5) -> bool:
-    """抽样检查背景是否纯白；用于第 5 张主图质检。"""
-    from PIL import Image
-
-    im = Image.open(path).convert("RGB")
-    w, h = im.size
-    pix = im.load()
-    corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
-    for x, y in corners:
-        if pix[x, y] != (255, 255, 255):
-            return False
-    total = 0
-    white = 0
-    for y in range(0, h, max(1, sample_step)):
-        for x in range(0, w, max(1, sample_step)):
-            total += 1
-            if pix[x, y] == (255, 255, 255):
-                white += 1
-    return total > 0 and (white / total) >= 0.95
-
-
-def enforce_file_size_jpg(path: Path, *, min_kb: int = 0, max_kb: int = 1024) -> None:
-    """通过质量迭代将 JPG 大小收敛到给定范围。"""
-    from PIL import Image
-
-    data = path.read_bytes()
-    size_kb = len(data) / 1024
-    if min_kb <= size_kb <= max_kb:
-        return
-    im = Image.open(path).convert("RGB")
-    low, high = 30, 95
-    best = None
-    for _ in range(12):
-        q = (low + high) // 2
-        bio = io.BytesIO()
-        im.save(bio, "JPEG", quality=q, optimize=True)
-        b = bio.getvalue()
-        kb = len(b) / 1024
-        if kb > max_kb:
-            high = q - 1
-        elif kb < min_kb:
-            low = q + 1
-            best = b
-        else:
-            best = b
-            break
-    if best is None:
-        bio = io.BytesIO()
-        im.save(bio, "JPEG", quality=max(30, min(95, high)), optimize=True)
-        best = bio.getvalue()
-    path.write_bytes(best)
-
-
-def export_image_as_jpg(src: Path, dest: Path, *, quality: int = 92) -> None:
-    """按原尺寸导出 JPG，不做缩放 / 裁切 / 切片。"""
-    from PIL import Image
-
-    im = Image.open(src).convert("RGB")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    im.save(dest, "JPEG", quality=quality, optimize=True)
 
 
 # 兼容旧引用（若仍有代码 import ImageSynthesis）

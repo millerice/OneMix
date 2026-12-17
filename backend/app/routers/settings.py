@@ -25,38 +25,20 @@ from onemix.services import dashscope_svc
 router = APIRouter(prefix="/settings", tags=["settings"])
 
 
+def _setting_meta(row) -> tuple[bool, str | None, str | None]:
+    raw = (row.value or "").strip() if row else ""
+    if not raw:
+        return False, None, None
+    preview = ("****" + raw[-4:]) if len(raw) >= 4 else "****"
+    updated = row.updated_at.isoformat() if row and row.updated_at else None
+    return True, preview, updated
+
+
 @router.get("", response_model=SettingsOut)
 def read_settings(db: Session = Depends(get_db)) -> SettingsOut:
-    ds_row = crud_settings.get_dashscope_record(db)
-    ark_row = crud_settings.get_ark_record(db)
-    gpt_row = crud_settings.get_gpt_image_record(db)
-
-    ds_preview = None
-    ds_updated = None
-    has_ds = bool(ds_row and (ds_row.value or "").strip())
-    if has_ds and ds_row:
-        raw = ds_row.value.strip()
-        ds_preview = ("****" + raw[-4:]) if len(raw) >= 4 else "****"
-        if ds_row.updated_at:
-            ds_updated = ds_row.updated_at.isoformat()
-
-    ark_preview = None
-    ark_updated = None
-    has_ark = bool(ark_row and (ark_row.value or "").strip())
-    if has_ark and ark_row:
-        raw = ark_row.value.strip()
-        ark_preview = ("****" + raw[-4:]) if len(raw) >= 4 else "****"
-        if ark_row.updated_at:
-            ark_updated = ark_row.updated_at.isoformat()
-
-    gpt_preview = None
-    gpt_updated = None
-    has_gpt = bool(gpt_row and (gpt_row.value or "").strip())
-    if has_gpt and gpt_row:
-        raw = gpt_row.value.strip()
-        gpt_preview = ("****" + raw[-4:]) if len(raw) >= 4 else "****"
-        if gpt_row.updated_at:
-            gpt_updated = gpt_row.updated_at.isoformat()
+    has_ds, ds_preview, ds_updated = _setting_meta(crud_settings.get_dashscope_record(db))
+    has_ark, ark_preview, ark_updated = _setting_meta(crud_settings.get_ark_record(db))
+    has_gpt, gpt_preview, gpt_updated = _setting_meta(crud_settings.get_gpt_image_record(db))
 
     return SettingsOut(
         has_dashscope_key=has_ds,

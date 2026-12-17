@@ -14,14 +14,21 @@ type SettingsDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   serverSettings: ServerSettings | null;
+  authRequired?: boolean;
+  authenticated?: boolean;
+  accessToken?: string;
+  accessTokenInput?: string;
+  setAccessTokenInput?: (v: string) => void;
+  onSaveAccessToken?: () => void | Promise<void>;
+  onClearAccessToken?: () => void | Promise<void>;
   apiKey: string;
   setApiKey: (v: string) => void;
   arkKey: string;
   setArkKey: (v: string) => void;
   gptImageKey: string;
   setGptImageKey: (v: string) => void;
-  editingKey: "dashscope" | "ark" | "gpt_image" | null;
-  setEditingKey: (v: "dashscope" | "ark" | "gpt_image" | null) => void;
+  editingKey: "access_token" | "dashscope" | "ark" | "gpt_image" | null;
+  setEditingKey: (v: "access_token" | "dashscope" | "ark" | "gpt_image" | null) => void;
   onSaveDashScope: () => void | Promise<void>;
   onClearDashScope: () => void | Promise<void>;
   onSaveArk: () => void | Promise<void>;
@@ -39,6 +46,13 @@ export function SettingsDialog({
   open,
   onOpenChange,
   serverSettings,
+  authRequired = false,
+  authenticated = true,
+  accessToken = "",
+  accessTokenInput = "",
+  setAccessTokenInput,
+  onSaveAccessToken,
+  onClearAccessToken,
   apiKey,
   setApiKey,
   arkKey,
@@ -84,6 +98,43 @@ export function SettingsDialog({
           <DialogTitle>API Key 设置</DialogTitle>
         </DialogHeader>
         <div className="space-y-4">
+          {onSaveAccessToken && onClearAccessToken && setAccessTokenInput ? (
+            <KeyCard
+              title="服务端访问令牌 (X-OneMix-Token)"
+              configured={authRequired ? authenticated && !!accessToken : !!accessToken}
+              preview={
+                accessToken
+                  ? accessToken.length >= 4
+                    ? `****${accessToken.slice(-4)}`
+                    : "****"
+                  : null
+              }
+              editing={editingKey === "access_token"}
+              onToggleEdit={() =>
+                setEditingKey(editingKey === "access_token" ? null : "access_token")
+              }
+              description={
+                authRequired
+                  ? authenticated
+                    ? "服务端已启用访问鉴权，当前令牌有效（保存在当前浏览器本地）。"
+                    : "服务端已启用访问鉴权，请先填写有效的访问令牌（对应环境变量 ONEMIX_ACCESS_TOKEN）。"
+                  : "服务端未启用访问鉴权；仅在部署端设置了 ONEMIX_ACCESS_TOKEN 时需要填写。"
+              }
+            >
+              <KeyEditForm
+                label="访问令牌"
+                defaultValue={accessTokenInput}
+                onValueChange={setAccessTokenInput}
+                onSave={async () => {
+                  await onSaveAccessToken();
+                  setEditingKey(null);
+                }}
+                onClear={onClearAccessToken}
+                busy={busy}
+                placeholder="输入服务端访问令牌"
+              />
+            </KeyCard>
+          ) : null}
           <KeyCard
             title="阿里百炼 (DashScope)"
             configured={!!serverSettings?.has_dashscope_key}

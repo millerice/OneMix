@@ -107,16 +107,24 @@ OneMix Web 聚焦电商上新场景，帮助运营从商品资料中快速生成
 
 ### 后端（`backend/`）
 
-- `backend/app/main.py`：FastAPI 入口与核心 API（含 `/api/jobs/bundle-all` 合并打包）
-- `backend/app/routers/settings.py`：API Key 设置管理
-- `backend/app/jobs_store.py`：任务状态和结果管理
-- `backend/onemix/services/dashscope_svc.py`：模型调用封装（Seedream / Seedance / Qwen 等）
-- `backend/onemix/services/slot_batch_gen.py`：槽位批量生图 / 生视频
-- `backend/onemix/services/prompt_templates.py`：提示词模板中心
+- `backend/app/main.py`：FastAPI 入口（生命周期、中间件注册、路由挂载与 `/health`、`/api/auth/*`）
+- `backend/app/security.py`：访问令牌鉴权（`X-OneMix-Token` + `HttpOnly` Cookie）、滑动窗口限流、CORS 解析、路径穿越防护与图片内容校验
+- `backend/app/runtime.py`：阻塞线程池、临时上传文件上下文管理器与 Provider 工厂
+- `backend/app/routers/`：按领域拆分的 API 路由（`settings.py`、`ocr.py`、`plan.py`、`jobs.py`）
+- `backend/app/jobs_store.py`：基于 SQLite 的任务持久化存储、重启恢复、实时进度落盘、取消控制与并发调度
+- `backend/onemix/services/`：
+  - `dashscope_svc.py`：模型调用封装与统一 Facade（Seedream / Seedance / Qwen / OSS 内容哈希缓存上传）
+  - `strategies.py`、`size_profiles.py`：模型常量、策略识别与官方尺寸映射
+  - `plan_parsing.py`：提示词规划与 JSON 输出解析
+  - `postprocess.py`：Pillow C 层向量化白底抠图、流式重试下载与图像后处理
+  - `slot_batch_gen.py`：槽位批量生图 / 生视频（单槽容错、per-slot 重试与中途取消）
+  - `prompt_templates.py`：提示词模板中心
+- `backend/tests/`：后端单元测试（安全、性能/可靠性、纯函数、任务持久化与路由）
 
 ### 前端（`frontend/`）
 
 - `frontend/src/pages/Home/index.tsx`：四步式主流程页面
+- `frontend/src/hooks/`：状态与交互编排（`useOneMixApp.ts`、`useApiKeys.ts`、`useImageCollection.ts`、`useDragDrop.ts`、`useOcrModal.ts`、`useImageLibraries.ts`）
 - `frontend/src/components/steps/StepVideo.tsx`：步骤四生成视频
 - `frontend/src/constants/index.ts`：前端常量与模型策略目录
 - `frontend/vite.config.ts`：开发代理与构建配置
@@ -207,22 +215,41 @@ Docker 部署见 [`DOCKER.md`](./DOCKER.md)。
 - `DELETE /api/settings/dashscope-key`
 - `PUT /api/settings/ark-key`
 - `DELETE /api/settings/ark-key`
+- `PUT /api/settings/gpt-image-key`（可选）
+- `DELETE /api/settings/gpt-image-key`（可选）
 
-安全提示：默认 Key 会以明文保存在本地 SQLite。请勿提交数据库文件，公网部署请补充鉴权与访问控制。
+### 安全与运行环境变量（公网部署强烈建议配置）
+
+本机开发默认免鉴权开箱即用；部署至团队内网或公网时，可通过以下环境变量加固（Docker 模板见 [`docker-compose.yml`](./docker-compose.yml) 与 [`DOCKER.md`](./DOCKER.md)）：
+
+| 变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `ONEMIX_ACCESS_TOKEN` | 服务端访问令牌（支持逗号分隔多个）；启用后前端在右上角「设置」中填写 | 空（免鉴权并打印警告） |
+| `ONEMIX_CORS_ORIGINS` | 允许跨域的 Origin（逗号分隔）；填 `*` 时自动关闭 `credentials` | 本机 `5173`/`8767` |
+| `ONEMIX_TRUST_PROXY` | 是否信任反代 `X-Forwarded-For` / `X-Real-IP` 作为限流客户端 IP | `false`（Compose 为 `1`） |
+| `ONEMIX_RATE_LIMIT_PER_MIN` | 全局 API 限流（次/分钟/IP，`0` 关闭） | `180` |
+| `ONEMIX_HEAVY_RATE_LIMIT_PER_MIN` | 生成/OCR/规划/打包等高成本 POST 接口限流（次/分钟/IP，`0` 关闭） | `30` |
+| `ONEMIX_JOB_WORKERS` | 后台生成任务并发线程数 | `4` |
+
+安全提示：默认 Key 存储在本地 SQLite（POSIX 系统下 `init_db()` 会自动将 `onemix.db` 权限收紧为 `0o600`）。请勿提交数据库文件，公网部署请务必设置 `ONEMIX_ACCESS_TOKEN` 并配合外层 HTTPS。
 
 ## API 一览
 
 - `GET /health`：健康检查
-- `POST /api/ocr`：单图/多图 OCR
+- `GET /api/auth/status`：查询服务端鉴权开启状态与当前认证状态
+- `POST /api/auth/logout`：清除浏览器端鉴权 Cookie
+- `POST /api/ocr`：单图 OCR
 - `POST /api/extract/key-info`：文本 + 图片混合关键信息提取
 - `POST /api/competitor`：竞品图理解与风格归纳
 - `POST /api/plan/slots`：批量槽位提示词规划（主图 / 详情 / 视频）
 - `POST /api/plan/single`：单槽位提示词重构
+- `GET /api/jobs`：查询近期任务列表（按创建时间倒序）
 - `POST /api/jobs`：创建生图或生视频任务（multipart：`whites` + `job`）
 - `GET /api/jobs/{job_id}`：查询任务进度与结果
+- `POST /api/jobs/{job_id}/cancel`：取消未开始或运行中的任务（保留已完成槽位）
 - `GET /api/jobs/{job_id}/result/{list_index}`：查看单槽位结果（图或视频）
-- `GET /api/jobs/{job_id}/bundle`：下载单任务 ZIP
-- `POST /api/jobs/bundle-all`：按主图/详情/视频分类合并打包 ZIP
+- `GET /api/jobs/{job_id}/bundle`：流式下载单任务 ZIP
+- `POST /api/jobs/bundle-all`：按主图/详情/视频分类流式合并打包 ZIP
 
 ## 项目结构
 
@@ -248,9 +275,9 @@ OneMix/
 
 账号尚未开通该视频模型。请到[火山方舟开通管理](https://console.volcengine.com/ark/region:cn-beijing/openManagement)申请开通 Seedance（如 `doubao-seedance-2-0-mini-260615`），审核通过后使用同一 ARK Key 重试。
 
-### 服务重启后任务记录为什么不完整？
+### 服务重启后任务记录会丢失吗？
 
-任务状态主要在内存维护。重启后会尝试从缓存目录恢复导出结果，但实时进度无法完全还原。
+任务记录与每槽位结果已持久化到 SQLite（`jobs` 表），已完成的任务重启后可直接通过 `GET /api/jobs` 或原 `job_id` 查询。重启时若仍有处于 `pending`/`running` 的任务，服务启动会自动将其标记为 `failed` 并保留已完成槽位，可按需重新发起。
 
 ### 提示词不理想如何快速迭代？
 
@@ -267,6 +294,13 @@ OneMix/
 请注意 GPL-3.0 的**传染性（Copyleft）**要求：若你**分发**（提供安装包、镜像、托管可下载的修改版等）基于本项目的衍生作品，须向接收方提供对应源代码，并以 GPL-3.0 许可。仅在内网自用、不对外分发二进制/镜像时，通常无强制开源义务，具体以 [`LICENSE`](./LICENSE) 及当地法律为准。
 
 ## 近期更新
+
+### v0.4（2026-12）
+
+- **安全加固**：新增可选访问令牌鉴权（`ONEMIX_ACCESS_TOKEN` / `X-OneMix-Token`，GET 预览支持自动种下 `HttpOnly` Cookie，写操作强制校验 Header 防 CSRF）、分级滑动窗口限流、收紧默认 CORS 配置、修复 `job_id` 路径穿越风险、增加图片上传内容校验，并在 POSIX 上自动收紧 `onemix.db` 权限为 `0o600`
+- **任务持久化与取消**：任务状态与槽位结果迁移至 SQLite 持久化；服务启动自动恢复中断任务；新增 `GET /api/jobs`、`POST /api/jobs/{job_id}/cancel` 与可配置并发线程数 `ONEMIX_JOB_WORKERS`
+- **性能与稳定性**：白底抠图改用 Pillow C 层向量化通道运算；OSS 上传增加按内容 SHA-256 的 TTL/LRU 缓存与按需上传；远程下载与 ZIP 打包改用流式落盘（媒体文件使用 `ZIP_STORED`）；单槽失败支持重试且不再中止整批任务，前端轮询支持 `AbortController`
+- **架构与工程化**：拆分为 `routers/`（`settings`/`ocr`/`plan`/`jobs`）与 `onemix/services/` 子模块（保留 `dashscope_svc` 兼容层）；前端拆分 `useImageCollection` / `useDragDrop` / `useOcrModal` / `useImageLibraries` 并修复 Object URL 泄漏；补充 `backend/tests/` 单元测试；新增 GPT-image-2（OpenAI Key）可选配置项
 
 ### v0.3（2026-08）
 
@@ -299,7 +333,11 @@ OneMix/
 欢迎提交 Issue 与 PR，共同完善 OneMix。
 
 1. Fork 本仓库并创建功能分支（如 `feat/xxx`、`fix/xxx`）
-2. 提交前确保本地可启动且核心流程可跑通
+2. 提交前确保本地可启动、核心流程可跑通，并通过后端单测与前端构建：
+   ```bash
+   python3 -m unittest discover -s backend/tests -v
+   cd frontend && npm run build
+   ```
 3. 在 PR 描述中说明改动动机、影响范围、验证方式
 4. 若改动涉及 UI，请附关键截图或录屏
 

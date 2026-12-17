@@ -43,7 +43,9 @@ export type WhiteImageItem = {
 
 export type JobResultItem = {
   list_index: number;
-  export_path?: string;
+  export_path?: string | null;
+  status?: "completed" | "failed";
+  error?: string | null;
 };
 
 export type JobState = {

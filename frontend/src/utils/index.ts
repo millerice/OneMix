@@ -15,15 +15,25 @@ export function normalizedRefWhiteIndex(ref: number, len: number): number {
   return ((r % len) + len) % len;
 }
 
-/** 带鉴权头下载文件（结果图 / ZIP 等需 X-DashScope-Key 等）。 */
-export async function downloadAuthenticatedFile(
-  url: string,
-  filename: string,
+/** 从远程 URL 拉取图片并包装为 File 对象。 */
+export async function fetchImageAsFile(
+  imageUrl: string,
+  baseName: string,
   headers: Record<string, string> = {},
-): Promise<void> {
-  const r = await fetch(url, { headers });
+): Promise<File> {
+  const r = await fetch(imageUrl, { headers });
   if (!r.ok) throw new Error(await r.text());
   const blob = await r.blob();
+  const ext = blob.type.includes("png")
+    ? "png"
+    : blob.type.includes("webp")
+      ? "webp"
+      : "jpg";
+  const safeName = baseName.includes(".") ? baseName : `${baseName}.${ext}`;
+  return new File([blob], safeName, { type: blob.type || "image/jpeg" });
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
   try {
     const a = document.createElement("a");
@@ -36,6 +46,17 @@ export async function downloadAuthenticatedFile(
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+/** 带鉴权头下载文件（结果图 / ZIP 等）。 */
+export async function downloadAuthenticatedFile(
+  url: string,
+  filename: string,
+  headers: Record<string, string> = {},
+): Promise<void> {
+  const r = await fetch(url, { headers });
+  if (!r.ok) throw new Error(await r.text());
+  triggerBlobDownload(await r.blob(), filename);
 }
 
 /** POST JSON 并下载响应为文件（如合并 ZIP）。 */
@@ -54,17 +75,5 @@ export async function downloadAuthenticatedPost(
     body: JSON.stringify(body),
   });
   if (!r.ok) throw new Error(await r.text());
-  const blob = await r.blob();
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const a = document.createElement("a");
-    a.href = objectUrl;
-    a.download = filename;
-    a.rel = "noopener";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
+  triggerBlobDownload(await r.blob(), filename);
 }

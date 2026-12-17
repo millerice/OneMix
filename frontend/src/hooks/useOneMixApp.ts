@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import mammoth from "mammoth";
 import type {
   SlotRow,
   ServerSettings,
   ExtractResponse,
-  WhiteImageItem,
   JobResultItem,
   JobState,
   ResultRefMap,
@@ -23,19 +22,31 @@ import {
   clampSlotImageSize,
   mergeSyncedModelsIntoGroups,
 } from "@/constants";
-import { splitCompetitorSummary, normalizedRefWhiteIndex, downloadAuthenticatedFile, downloadAuthenticatedPost } from "@/utils";
+import {
+  splitCompetitorSummary,
+  normalizedRefWhiteIndex,
+  downloadAuthenticatedFile,
+  downloadAuthenticatedPost,
+  fetchImageAsFile,
+} from "@/utils";
 import { toast } from "sonner";
 import type { ResultThumbItem } from "@/components/images/ResultThumbGrid";
 import { useApiKeys } from "@/hooks/useApiKeys";
+import { useDragDrop } from "@/hooks/useDragDrop";
+import { useImageCollection } from "@/hooks/useImageCollection";
+import { useOcrModal } from "@/hooks/useOcrModal";
+import {
+  useImageLibraries,
+  type GeneratedMediaItem,
+} from "@/hooks/useImageLibraries";
 
-type OcrImageItem = { file: File; url: string };
-
-type GeneratedMainItem = {
-  listIndex: number;
-  displayIndex: number;
-  jobId: string;
-  imageUrl: string;
-};
+function createResultDragStart(prefix: string, ext: string) {
+  return (e: DragEvent<HTMLElement>, imageUrl: string, displayIndex: number) => {
+    e.dataTransfer.setData("text/plain", imageUrl);
+    e.dataTransfer.setData("text/onemix-result-url", imageUrl);
+    e.dataTransfer.setData("text/onemix-result-name", `${prefix}_${displayIndex}.${ext}`);
+  };
+}
 
 function isDigitsOnly(value: string): boolean {
   return /^\d+$/.test(value);
@@ -58,6 +69,8 @@ function withSlotImageDefaults(row: SlotRow, strategy: string): SlotRow {
 
 export function useOneMixApp() {
   const {
+    accessToken,
+    setAccessToken,
     apiKey,
     setApiKey,
     arkKey,
@@ -66,6 +79,10 @@ export function useOneMixApp() {
     setGptImageKey,
     headers,
   } = useApiKeys();
+  const [accessTokenInput, setAccessTokenInput] = useState(accessToken);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authenticated, setAuthenticated] = useState(true);
+  const authPromptedRef = useRef(false);
 
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
@@ -94,22 +111,19 @@ export function useOneMixApp() {
     [arkSyncedModels, qwenSyncedModels],
   );
 
-  const [, setInfoTextFiles] = useState<File[]>([]);
   const [mergedText, setMergedText] = useState("");
   const [keyJson, setKeyJson] = useState<KeyJson | null>(null);
 
-  const [whiteFiles, setWhiteFiles] = useState<File[]>([]);
-  const [whiteImageItems, setWhiteImageItems] = useState<WhiteImageItem[]>([]);
+  const whiteCol = useImageCollection();
+  const detailCol = useImageCollection();
+  const videoCol = useImageCollection();
+  const whiteFiles = whiteCol.files;
+  const whiteImageItems = whiteCol.items;
+  const detailWhiteFiles = detailCol.files;
+  const detailWhiteImageItems = detailCol.items;
+  const videoRefFiles = videoCol.files;
+  const videoRefImageItems = videoCol.items;
   const [whiteViewDescs, setWhiteViewDescs] = useState<string[]>([]);
-  const [detailWhiteFiles, setDetailWhiteFiles] = useState<File[]>([]);
-  const [detailWhiteImageItems, setDetailWhiteImageItems] = useState<
-    WhiteImageItem[]
-  >([]);
-  const [, setDetailWhiteViewDescs] = useState<string[]>([]);
-  const [videoRefFiles, setVideoRefFiles] = useState<File[]>([]);
-  const [videoRefImageItems, setVideoRefImageItems] = useState<WhiteImageItem[]>(
-    [],
-  );
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [previewImageName, setPreviewImageName] = useState("");
   const [slots, setSlots] = useState<SlotRow[]>([]);
@@ -146,35 +160,18 @@ export function useOneMixApp() {
   const [serverSettings, setServerSettings] = useState<ServerSettings | null>(
     null,
   );
-  const [isStep2DragOver, setIsStep2DragOver] = useState(false);
-  const [isStep3DragOver, setIsStep3DragOver] = useState(false);
-  const [isStep4DragOver, setIsStep4DragOver] = useState(false);
+  const step2Drag = useDragDrop();
+  const step3Drag = useDragDrop();
+  const step4Drag = useDragDrop();
   const [showSettings, setShowSettings] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [resultViewMode, setResultViewMode] = useState<"structured" | "json">(
     "structured",
   );
-  const [showOcrModal, setShowOcrModal] = useState(false);
-  const [ocrImages, setOcrImages] = useState<File[]>([]);
-  const [ocrImageItems, setOcrImageItems] = useState<OcrImageItem[]>([]);
-  const [ocrResult, setOcrResult] = useState("");
-  const [isOcrDragOver, setIsOcrDragOver] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
   const [editingKey, setEditingKey] = useState<
-    "dashscope" | "ark" | "gpt_image" | null
+    "access_token" | "dashscope" | "ark" | "gpt_image" | null
   >(null);
-  const [showMainImageLibrary, setShowMainImageLibrary] = useState(false);
-  const [selectedMainImages, setSelectedMainImages] = useState<number[]>([]);
-  const [activeImageTab, setActiveImageTab] = useState<
-    "generated" | "uploaded"
-  >("generated");
-  const [showDetailImageLibrary, setShowDetailImageLibrary] = useState(false);
-  const [selectedDetailImages, setSelectedDetailImages] = useState<number[]>(
-    [],
-  );
-  const [activeDetailImageTab, setActiveDetailImageTab] = useState<
-    "main" | "detail" | "uploaded"
-  >("detail");
 
   const notify = useCallback((s: string) => {
     toast.warning(s);
@@ -190,31 +187,66 @@ export function useOneMixApp() {
     [notify],
   );
 
-  const loadServerSettings = useCallback(async () => {
-    try {
-      const r = await fetch("/api/settings");
-      if (!r.ok) throw new Error(await r.text());
-      const j = (await r.json()) as ServerSettings;
-      setServerSettings(j);
-    } catch (err) {
-      console.error("Failed to load server settings:", err);
-      setServerSettings(null);
-    }
-  }, []);
+  const loadServerSettings = useCallback(
+    async (tokenOverride?: string): Promise<boolean> => {
+      const effectiveToken = (
+        tokenOverride !== undefined ? tokenOverride : accessToken
+      ).trim();
+      const authHeaders: Record<string, string> = effectiveToken
+        ? { "X-OneMix-Token": effectiveToken }
+        : {};
+      try {
+        const statusResp = await fetch("/api/auth/status", {
+          headers: authHeaders,
+        });
+        if (statusResp.ok) {
+          const st = (await statusResp.json()) as {
+            auth_required: boolean;
+            authenticated: boolean;
+          };
+          setAuthRequired(!!st.auth_required);
+          setAuthenticated(!!st.authenticated);
+          if (st.auth_required && !st.authenticated) {
+            setServerSettings(null);
+            if (!authPromptedRef.current) {
+              authPromptedRef.current = true;
+              setEditingKey("access_token");
+              setShowSettings(true);
+              toast.warning("服务端已启用访问鉴权，请在设置中填写访问令牌");
+            }
+            return false;
+          }
+        }
+        const r = await fetch("/api/settings", { headers: authHeaders });
+        if (r.status === 401) {
+          setAuthRequired(true);
+          setAuthenticated(false);
+          setServerSettings(null);
+          return false;
+        }
+        if (!r.ok) throw new Error(await r.text());
+        const j = (await r.json()) as ServerSettings;
+        setServerSettings(j);
+        setAuthenticated(true);
+        return true;
+      } catch (err) {
+        console.error("Failed to load server settings:", err);
+        setServerSettings(null);
+        return false;
+      }
+    },
+    [accessToken],
+  );
+
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     void loadServerSettings();
   }, [loadServerSettings]);
 
   useEffect(() => {
-    // 不再自动打开编辑状态，让用户手动点击添加
-  }, [showSettings, serverSettings, editingKey]);
-
-  useEffect(() => {
     return () => {
-      whiteImageItems.forEach((it) => URL.revokeObjectURL(it.url));
-      detailWhiteImageItems.forEach((it) => URL.revokeObjectURL(it.url));
-      ocrImageItems.forEach((it) => URL.revokeObjectURL(it.url));
+      pollAbortRef.current?.abort();
     };
   }, []);
 
@@ -249,7 +281,6 @@ export function useOneMixApp() {
   const onAddTextFiles = useCallback(async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    setInfoTextFiles((prev) => [...prev, ...files]);
     const blocks: string[] = [];
     for (const f of files) {
       try {
@@ -285,170 +316,57 @@ export function useOneMixApp() {
     input.click();
   }, [onAddTextFiles]);
 
-  const onSelectWhiteFiles = (fileList: FileList | null) => {
-    whiteImageItems.forEach((it) => URL.revokeObjectURL(it.url));
-    if (!fileList || fileList.length === 0) {
-      setWhiteFiles([]);
-      setWhiteImageItems([]);
-      setWhiteViewDescs([]);
-      return;
-    }
-    const files = Array.from(fileList);
-    setWhiteFiles(files);
-    setWhiteImageItems(
-      files.map((f) => ({ file: f, url: URL.createObjectURL(f) })),
-    );
-    setWhiteViewDescs((prev) => files.map((_, i) => prev[i] ?? ""));
-  };
-
-  const onSelectDetailWhiteFiles = (fileList: FileList | null) => {
-    detailWhiteImageItems.forEach((it) => URL.revokeObjectURL(it.url));
-    if (!fileList || fileList.length === 0) {
-      setDetailWhiteFiles([]);
-      setDetailWhiteImageItems([]);
-      setDetailWhiteViewDescs([]);
-      return;
-    }
-    const files = Array.from(fileList);
-    setDetailWhiteFiles(files);
-    setDetailWhiteImageItems(
-      files.map((f) => ({ file: f, url: URL.createObjectURL(f) })),
-    );
-    setDetailWhiteViewDescs((prev) => files.map((_, i) => prev[i] ?? ""));
-  };
-
-  const onSelectVideoRefFiles = (fileList: FileList | null) => {
-    videoRefImageItems.forEach((it) => URL.revokeObjectURL(it.url));
-    if (!fileList || fileList.length === 0) {
-      setVideoRefFiles([]);
-      setVideoRefImageItems([]);
-      return;
-    }
-    const files = Array.from(fileList);
-    setVideoRefFiles(files);
-    setVideoRefImageItems(
-      files.map((f) => ({ file: f, url: URL.createObjectURL(f) })),
-    );
-  };
-
-  const onRemoveWhiteFileAt = useCallback((index: number) => {
-    setWhiteImageItems((prev) => {
-      const next = [...prev];
-      const item = next[index];
-      if (item) URL.revokeObjectURL(item.url);
-      next.splice(index, 1);
-      return next;
-    });
-    setWhiteFiles((prev) => prev.filter((_, i) => i !== index));
-    setWhiteViewDescs((prev) => prev.filter((_, i) => i !== index));
-  }, []);
-
-  const onReplaceWhiteFileAt = useCallback(
-    (index: number, file: File | null) => {
-      if (!file) return;
-      const nextUrl = URL.createObjectURL(file);
-      setWhiteImageItems((prev) => {
-        const next = [...prev];
-        const old = next[index];
-        if (!old) return prev;
-        URL.revokeObjectURL(old.url);
-        next[index] = { file, url: nextUrl };
-        return next;
-      });
-      setWhiteFiles((prev) => prev.map((f, i) => (i === index ? file : f)));
+  const onSelectWhiteFiles = useCallback(
+    (fileList: FileList | null) => {
+      const files = whiteCol.replaceAll(fileList);
+      setWhiteViewDescs((prev) => files.map((_, i) => prev[i] ?? ""));
     },
-    [],
+    [whiteCol],
   );
 
-  const onRemoveDetailWhiteAt = useCallback((index: number) => {
-    setDetailWhiteImageItems((prev) => {
-      const next = [...prev];
-      const itemToRemove = next[index];
-      if (itemToRemove) URL.revokeObjectURL(itemToRemove.url);
-      next.splice(index, 1);
-      return next;
-    });
-    setDetailWhiteFiles((prev) => prev.filter((_, i) => i !== index));
-    setDetailWhiteViewDescs((prev) => prev.filter((_, i) => i !== index));
-  }, []);
-
-  const onReplaceDetailWhiteAt = useCallback(
-    (index: number, file: File | null) => {
-      if (!file) return;
-      const nextUrl = URL.createObjectURL(file);
-      setDetailWhiteImageItems((prev) => {
-        const next = [...prev];
-        const old = next[index];
-        if (!old) return prev;
-        URL.revokeObjectURL(old.url);
-        next[index] = { file, url: nextUrl };
-        return next;
-      });
-      setDetailWhiteFiles((prev) => prev.map((f, i) => (i === index ? file : f)));
+  const onSelectDetailWhiteFiles = useCallback(
+    (fileList: FileList | null) => {
+      detailCol.replaceAll(fileList);
     },
-    [],
+    [detailCol],
   );
 
-  const onRemoveVideoRefAt = useCallback((index: number) => {
-    setVideoRefImageItems((prev) => {
-      const next = [...prev];
-      const itemToRemove = next[index];
-      if (itemToRemove) URL.revokeObjectURL(itemToRemove.url);
-      next.splice(index, 1);
-      return next;
-    });
-    setVideoRefFiles((prev) => prev.filter((_, i) => i !== index));
-  }, []);
+  const onSelectVideoRefFiles = useCallback(
+    (fileList: FileList | null) => {
+      videoCol.replaceAll(fileList);
+    },
+    [videoCol],
+  );
 
-  const onReplaceVideoRefAt = useCallback((index: number, file: File | null) => {
-    if (!file) return;
-    const nextUrl = URL.createObjectURL(file);
-    setVideoRefImageItems((prev) => {
-      const next = [...prev];
-      const old = next[index];
-      if (!old) return prev;
-      URL.revokeObjectURL(old.url);
-      next[index] = { file, url: nextUrl };
-      return next;
-    });
-    setVideoRefFiles((prev) => prev.map((f, i) => (i === index ? file : f)));
-  }, []);
+  const onRemoveWhiteFileAt = useCallback(
+    (index: number) => {
+      whiteCol.removeAt(index);
+      setWhiteViewDescs((prev) => prev.filter((_, i) => i !== index));
+    },
+    [whiteCol],
+  );
 
-  const refreshWhitePreviewUrl = useCallback((index: number) => {
-    setWhiteImageItems((prev) => {
-      const item = prev[index];
-      if (!item) return prev;
-      URL.revokeObjectURL(item.url);
-      const url = URL.createObjectURL(item.file);
-      const next = [...prev];
-      next[index] = { file: item.file, url };
-      return next;
-    });
-  }, []);
+  const onReplaceWhiteFileAt = whiteCol.replaceAt;
+  const onRemoveDetailWhiteAt = detailCol.removeAt;
+  const onReplaceDetailWhiteAt = detailCol.replaceAt;
+  const onRemoveVideoRefAt = videoCol.removeAt;
+  const onReplaceVideoRefAt = videoCol.replaceAt;
+  const refreshWhitePreviewUrl = whiteCol.refreshPreviewUrl;
+  const refreshDetailPreviewUrl = detailCol.refreshPreviewUrl;
+  const refreshVideoRefPreviewUrl = videoCol.refreshPreviewUrl;
 
-  const refreshDetailPreviewUrl = useCallback((index: number) => {
-    setDetailWhiteImageItems((prev) => {
-      const item = prev[index];
-      if (!item) return prev;
-      URL.revokeObjectURL(item.url);
-      const url = URL.createObjectURL(item.file);
-      const next = [...prev];
-      next[index] = { file: item.file, url };
-      return next;
-    });
-  }, []);
-
-  const refreshVideoRefPreviewUrl = useCallback((index: number) => {
-    setVideoRefImageItems((prev) => {
-      const item = prev[index];
-      if (!item) return prev;
-      URL.revokeObjectURL(item.url);
-      const url = URL.createObjectURL(item.file);
-      const next = [...prev];
-      next[index] = { file: item.file, url };
-      return next;
-    });
-  }, []);
+  const resolveRefFiles = useCallback(
+    (kind: "main" | "detail" | "video"): File[] => {
+      if (kind === "main") return whiteFiles;
+      if (kind === "detail") {
+        return detailWhiteFiles.length > 0 ? detailWhiteFiles : whiteFiles;
+      }
+      if (videoRefFiles.length > 0) return videoRefFiles;
+      if (detailWhiteFiles.length > 0) return detailWhiteFiles;
+      return whiteFiles;
+    },
+    [detailWhiteFiles, videoRefFiles, whiteFiles],
+  );
 
   const addGeneratedImageToWhites = useCallback(
     async (target: "main" | "detail", imageUrl: string, imageName: string) => {
@@ -459,44 +377,27 @@ export function useOneMixApp() {
             existing.name === file.name && existing.size === file.size,
         );
       try {
-        const r = await fetch(imageUrl, { headers });
-        if (!r.ok) throw new Error(await r.text());
-        const blob = await r.blob();
-        const ext = blob.type.includes("png")
-          ? "png"
-          : blob.type.includes("webp")
-            ? "webp"
-            : "jpg";
-        const safeName = imageName.includes(".")
-          ? imageName
-          : `${imageName}.${ext}`;
-        const file = new File([blob], safeName, {
-          type: blob.type || "image/jpeg",
-        });
+        const file = await fetchImageAsFile(imageUrl, imageName, headers);
         if (isDuplicate(file)) {
           appendLog(
-            `已跳过重复图片（同名同大小）：${safeName}，未重复添加到${target === "main" ? "主图" : "详情图"}白底区。`,
+            `已跳过重复图片（同名同大小）：${file.name}，未重复添加到${target === "main" ? "主图" : "详情图"}白底区。`,
           );
           return;
         }
-        const item = { file, url: URL.createObjectURL(file) };
         if (target === "main") {
-          setWhiteFiles((prev) => [...prev, file]);
-          setWhiteImageItems((prev) => [...prev, item]);
+          whiteCol.appendFiles([file]);
           setWhiteViewDescs((prev) => [...prev, ""]);
         } else {
-          setDetailWhiteFiles((prev) => [...prev, file]);
-          setDetailWhiteImageItems((prev) => [...prev, item]);
-          setDetailWhiteViewDescs((prev) => [...prev, ""]);
+          detailCol.appendFiles([file]);
         }
         appendLog(
-          `已将生成图加入${target === "main" ? "主图" : "详情图"}白底图：${safeName}`,
+          `已将生成图加入${target === "main" ? "主图" : "详情图"}白底图：${file.name}`,
         );
       } catch (err) {
         appendLog(`加入白底图失败：${err}`);
       }
     },
-    [appendLog, detailWhiteFiles, headers, whiteFiles],
+    [appendLog, detailCol, detailWhiteFiles, headers, whiteCol, whiteFiles],
   );
 
   const onDropToWhites = useCallback(
@@ -505,40 +406,24 @@ export function useOneMixApp() {
       target: "main" | "detail" | "video",
     ) => {
       e.preventDefault();
-      if (target === "main") setIsStep2DragOver(false);
-      else if (target === "detail") setIsStep3DragOver(false);
-      else setIsStep4DragOver(false);
+      if (target === "main") step2Drag.setIsDragOver(false);
+      else if (target === "detail") step3Drag.setIsDragOver(false);
+      else step4Drag.setIsDragOver(false);
 
       const zoneLabel =
         target === "main" ? "主图" : target === "detail" ? "详情图" : "视频参考";
-      const existingFiles =
-        target === "main"
-          ? whiteFiles
-          : target === "detail"
-            ? detailWhiteFiles
-            : videoRefFiles;
+      const targetCol =
+        target === "main" ? whiteCol : target === "detail" ? detailCol : videoCol;
+      const existingFiles = targetCol.files;
       const isDuplicate = (file: File) =>
         existingFiles.some(
           (existing) =>
             existing.name === file.name && existing.size === file.size,
         );
-
       const appendFiles = (files: File[]) => {
-        const items = files.map((file) => ({
-          file,
-          url: URL.createObjectURL(file),
-        }));
+        targetCol.appendFiles(files);
         if (target === "main") {
-          setWhiteFiles((prev) => [...prev, ...files]);
-          setWhiteImageItems((prev) => [...prev, ...items]);
           setWhiteViewDescs((prev) => [...prev, ...files.map(() => "")]);
-        } else if (target === "detail") {
-          setDetailWhiteFiles((prev) => [...prev, ...files]);
-          setDetailWhiteImageItems((prev) => [...prev, ...items]);
-          setDetailWhiteViewDescs((prev) => [...prev, ...files.map(() => "")]);
-        } else {
-          setVideoRefFiles((prev) => [...prev, ...files]);
-          setVideoRefImageItems((prev) => [...prev, ...items]);
         }
       };
 
@@ -569,33 +454,20 @@ export function useOneMixApp() {
         e.dataTransfer.getData("text/onemix-result-name") ||
         `generated_${Date.now()}.jpg`;
       try {
-        const r = await fetch(imageUrl, { headers });
-        if (!r.ok) throw new Error(await r.text());
-        const blob = await r.blob();
-        const ext = blob.type.includes("png")
-          ? "png"
-          : blob.type.includes("webp")
-            ? "webp"
-            : "jpg";
-        const safeName = imageName.includes(".")
-          ? imageName
-          : `${imageName}.${ext}`;
-        const file = new File([blob], safeName, {
-          type: blob.type || "image/jpeg",
-        });
+        const file = await fetchImageAsFile(imageUrl, imageName, headers);
         if (isDuplicate(file)) {
           appendLog(
-            `已跳过重复图片（同名同大小）：${safeName}，未重复添加到${zoneLabel}区。`,
+            `已跳过重复图片（同名同大小）：${file.name}，未重复添加到${zoneLabel}区。`,
           );
           return;
         }
         appendFiles([file]);
-        appendLog(`已将生成图拖拽加入${zoneLabel}：${safeName}`);
+        appendLog(`已将生成图拖拽加入${zoneLabel}：${file.name}`);
       } catch (err) {
         appendLog(`拖拽加入失败：${err}`);
       }
     },
-    [appendLog, headers, whiteFiles, detailWhiteFiles, videoRefFiles],
+    [appendLog, detailCol, headers, step2Drag, step3Drag, step4Drag, videoCol, whiteCol],
   );
 
   const onExtractKeyInfo = async () => {
@@ -649,18 +521,7 @@ export function useOneMixApp() {
     const keyInfo = keyJson
       ? JSON.stringify(keyJson, null, 2)
       : "（未提取到商品详细信息）";
-    const refFiles =
-      target === "main"
-        ? whiteFiles
-        : target === "detail"
-          ? detailWhiteFiles.length > 0
-            ? detailWhiteFiles
-            : whiteFiles
-          : videoRefFiles.length > 0
-            ? videoRefFiles
-            : detailWhiteFiles.length > 0
-              ? detailWhiteFiles
-              : whiteFiles;
+  const refFiles = resolveRefFiles(target);
     const whiteDesc = refFiles.length
       ? refFiles.map((f, i) => `图${i + 1}：${f.name}`).join("；")
       : "（未上传）";
@@ -686,18 +547,7 @@ export function useOneMixApp() {
       appendLog("请先完成步骤一提取，或手动填写商品名称。");
       return;
     }
-    const planWhites =
-      target === "main"
-        ? whiteFiles
-        : target === "detail"
-          ? detailWhiteFiles.length > 0
-            ? detailWhiteFiles
-            : whiteFiles
-          : videoRefFiles.length > 0
-            ? videoRefFiles
-            : detailWhiteFiles.length > 0
-              ? detailWhiteFiles
-              : whiteFiles;
+    const planWhites = resolveRefFiles(target);
     if (!planWhites.length) {
       appendLog(
         target === "video"
@@ -865,7 +715,7 @@ export function useOneMixApp() {
   const videoResultMap = new Map(
     Object.entries(videoResultRefs).map(([k, jobId]) => [Number(k), jobId]),
   );
-  const generatedMainItems: GeneratedMainItem[] = mainSlots
+  const generatedMainItems: GeneratedMediaItem[] = mainSlots
     .filter((s) => mainResultMap.has(s.list_index))
     .map((s) => {
       const jobId = mainResultMap.get(s.list_index);
@@ -877,9 +727,9 @@ export function useOneMixApp() {
         imageUrl: `/api/jobs/${jobId}/result/${s.list_index}`,
       };
     })
-    .filter(Boolean) as GeneratedMainItem[];
+    .filter(Boolean) as GeneratedMediaItem[];
 
-  const generatedDetailItems: GeneratedMainItem[] = detailSlots
+  const generatedDetailItems: GeneratedMediaItem[] = detailSlots
     .filter((s) => detailResultMap.has(s.list_index))
     .map((s) => {
       const jobId = detailResultMap.get(s.list_index);
@@ -891,23 +741,12 @@ export function useOneMixApp() {
         imageUrl: `/api/jobs/${jobId}/result/${s.list_index}`,
       };
     })
-    .filter(Boolean) as GeneratedMainItem[];
+    .filter(Boolean) as GeneratedMediaItem[];
 
   const onRefineSlotPrompt = async (listIndex: number) => {
     const slot = slots.find((s) => s.list_index === listIndex);
     if (!slot) return;
-    const refineWhites =
-      slot.kind === "main"
-        ? whiteFiles
-        : slot.kind === "detail"
-          ? detailWhiteFiles.length > 0
-            ? detailWhiteFiles
-            : whiteFiles
-          : videoRefFiles.length > 0
-            ? videoRefFiles
-            : detailWhiteFiles.length > 0
-              ? detailWhiteFiles
-              : whiteFiles;
+    const refineWhites = resolveRefFiles(slot.kind);
     if (!refineWhites.length) {
       appendLog("请至少上传一张参考图，以便结合参考图重构提示词。\n");
       return;
@@ -949,48 +788,90 @@ export function useOneMixApp() {
   };
 
   const pollJob = async (id: string, kind: "main" | "detail" | "video") => {
-    for (let i = 0; i < 7200; i++) {
-      const r = await fetch(`/api/jobs/${id}`, { headers });
-      if (!r.ok) throw new Error(await r.text());
-      const j = (await r.json()) as {
-        status: string;
-        progress: number;
-        total: number;
-        error?: string | null;
-        results?: JobResultItem[] | null;
-      };
-      const next: JobState = {
-        jobId: id,
-        status: j.status,
-        progress: { p: j.progress, t: j.total },
-        results: j.results ?? [],
-      };
-      if (kind === "main") setMainJob(next);
-      else if (kind === "detail") setDetailJob(next);
-      else setVideoJob(next);
-      if (j.status === "completed") return j.results ?? [];
-      if (j.status === "failed") throw new Error(j.error || "任务失败");
-      await new Promise((res) => setTimeout(res, kind === "video" ? 5000 : 1500));
+    pollAbortRef.current?.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+    const sleepWithAbort = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (controller.signal.aborted) {
+          reject(new DOMException("已取消轮询", "AbortError"));
+          return;
+        }
+        const timer = window.setTimeout(resolve, ms);
+        controller.signal.addEventListener(
+          "abort",
+          () => {
+            window.clearTimeout(timer);
+            reject(new DOMException("已取消轮询", "AbortError"));
+          },
+          { once: true },
+        );
+      });
+
+    try {
+      for (let i = 0; i < 7200; i++) {
+        const r = await fetch(`/api/jobs/${id}`, {
+          headers,
+          signal: controller.signal,
+        });
+        if (!r.ok) throw new Error(await r.text());
+        const j = (await r.json()) as {
+          status: string;
+          progress: number;
+          total: number;
+          error?: string | null;
+          results?: JobResultItem[] | null;
+        };
+        const next: JobState = {
+          jobId: id,
+          status: j.status,
+          progress: { p: j.progress, t: j.total },
+          results: j.results ?? [],
+        };
+        if (kind === "main") setMainJob(next);
+        else if (kind === "detail") setDetailJob(next);
+        else setVideoJob(next);
+        if (j.status === "completed") return j.results ?? [];
+        if (j.status === "cancelled") return j.results ?? [];
+        if (j.status === "failed") throw new Error(j.error || "任务失败");
+        await sleepWithAbort(kind === "video" ? 5000 : 1500);
+      }
+      throw new Error("轮询超时");
+    } finally {
+      if (pollAbortRef.current === controller) {
+        pollAbortRef.current = null;
+      }
     }
-    throw new Error("轮询超时");
   };
+
+  const onCancelJob = useCallback(
+    async (kind: "main" | "detail" | "video") => {
+      const targetJobId =
+        kind === "main"
+          ? mainJob.jobId
+          : kind === "detail"
+            ? detailJob.jobId
+            : videoJob.jobId;
+      if (!targetJobId) return;
+      try {
+        const r = await fetch(`/api/jobs/${targetJobId}/cancel`, {
+          method: "POST",
+          headers,
+        });
+        if (!r.ok) throw new Error(await r.text());
+        appendLog(`已请求取消任务：${targetJobId}`);
+      } catch (e) {
+        appendLog(`取消任务失败：${e}`);
+      }
+    },
+    [appendLog, detailJob.jobId, headers, mainJob.jobId, videoJob.jobId],
+  );
 
   const onGenerate = async (
     kind: "main" | "detail" | "video",
     onlyIndices: number[] | null = null,
   ) => {
-    const sourceWhiteFiles =
-      kind === "main"
-        ? whiteFiles
-        : kind === "detail"
-          ? detailWhiteFiles.length > 0
-            ? detailWhiteFiles
-            : whiteFiles
-          : videoRefFiles.length > 0
-            ? videoRefFiles
-            : detailWhiteFiles.length > 0
-              ? detailWhiteFiles
-              : whiteFiles;
+    const sourceWhiteFiles = resolveRefFiles(kind);
     const targetSlots = slots.filter((s) => s.kind === kind);
     if (!sourceWhiteFiles.length || !targetSlots.length) {
       appendLog(
@@ -1062,9 +943,16 @@ export function useOneMixApp() {
         created.id,
         kind,
       )) as JobResultItem[];
-      const completedSet = new Set(completedResults.map((r) => r.list_index));
+      const succeededSet = new Set(
+        completedResults
+          .filter((r) => r.status !== "failed" && !!r.export_path)
+          .map((r) => r.list_index),
+      );
+      const failedResults = completedResults.filter(
+        (r) => r.status === "failed" || !r.export_path,
+      );
       const succeededIndices = touchedIndices.filter((idx) =>
-        completedSet.has(idx),
+        succeededSet.has(idx),
       );
       const mergeRefs = (prev: ResultRefMap) => {
         const next = { ...prev };
@@ -1074,10 +962,22 @@ export function useOneMixApp() {
       if (kind === "main") setMainResultRefs(mergeRefs);
       else if (kind === "detail") setDetailResultRefs(mergeRefs);
       else setVideoResultRefs(mergeRefs);
-      appendLog(
-        `${kindLabel}${onlyIndices?.length ? `（槽位 ${onlyIndices.join(",")}）` : ""}生成完成，可下载 ZIP。\n`,
-      );
+      if (failedResults.length > 0) {
+        const detail = failedResults
+          .map((f) => `#${f.list_index}(${f.error || "未知错误"})`)
+          .join("，");
+        appendLog(
+          `${kindLabel}部分失败：成功 ${succeededIndices.length}，失败 ${failedResults.length}（${detail}）。可对失败槽位单独重生成。\n`,
+        );
+      } else {
+        appendLog(
+          `${kindLabel}${onlyIndices?.length ? `（槽位 ${onlyIndices.join(",")}）` : ""}生成完成，可下载 ZIP。\n`,
+        );
+      }
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") {
+        return;
+      }
       appendLog(
         `${kindLabel}${onlyIndices?.length ? `（槽位 ${onlyIndices.join(",")}）` : ""}生成失败：${e}`,
       );
@@ -1193,6 +1093,44 @@ export function useOneMixApp() {
     [appendLog, headers],
   );
 
+  const onSaveAccessToken = async () => {
+    const trimmed = accessTokenInput.trim();
+    if (!trimmed) {
+      appendLog("请先输入服务端访问令牌。\n");
+      return;
+    }
+    setBusy(true);
+    try {
+      const ok = await loadServerSettings(trimmed);
+      if (ok) {
+        setAccessToken(trimmed);
+        setAccessTokenInput(trimmed);
+        appendLog("已保存并验证服务端访问令牌。\n");
+        toast.success("访问令牌已保存");
+      } else {
+        appendLog("访问令牌验证失败，请检查是否与服务端 ONEMIX_ACCESS_TOKEN 一致。\n");
+        toast.error("访问令牌无效");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onClearAccessToken = async () => {
+    setBusy(true);
+    try {
+      setAccessToken("");
+      setAccessTokenInput("");
+      await fetch("/api/auth/logout", { method: "POST" });
+      appendLog("已清除本地保存的访问令牌。\n");
+      await loadServerSettings("");
+    } catch (e) {
+      appendLog(`清除访问令牌失败：${e}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onSaveKeyToServer = async () => {
     if (!apiKey.trim()) {
       appendLog("请先输入 API Key。\n");
@@ -1202,7 +1140,7 @@ export function useOneMixApp() {
     try {
       const r = await fetch("/api/settings/dashscope-key", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({ api_key: apiKey.trim() }),
       });
       if (!r.ok) throw new Error(await r.text());
@@ -1220,6 +1158,7 @@ export function useOneMixApp() {
     try {
       const r = await fetch("/api/settings/dashscope-key", {
         method: "DELETE",
+        headers,
       });
       if (!r.ok) throw new Error(await r.text());
       appendLog("已清除服务端默认 Key。\n");
@@ -1240,7 +1179,7 @@ export function useOneMixApp() {
     try {
       const r = await fetch("/api/settings/ark-key", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({ api_key: arkKey.trim() }),
       });
       if (!r.ok) throw new Error(await r.text());
@@ -1256,7 +1195,10 @@ export function useOneMixApp() {
   const onClearArkServerKey = async () => {
     setBusy(true);
     try {
-      const r = await fetch("/api/settings/ark-key", { method: "DELETE" });
+      const r = await fetch("/api/settings/ark-key", {
+        method: "DELETE",
+        headers,
+      });
       if (!r.ok) throw new Error(await r.text());
       appendLog("已清除服务端默认即梦 Key。\n");
       await loadServerSettings();
@@ -1276,7 +1218,7 @@ export function useOneMixApp() {
     try {
       const r = await fetch("/api/settings/gpt-image-key", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({ api_key: gptImageKey.trim() }),
       });
       if (!r.ok) throw new Error(await r.text());
@@ -1292,7 +1234,10 @@ export function useOneMixApp() {
   const onClearGptImageServerKey = async () => {
     setBusy(true);
     try {
-      const r = await fetch("/api/settings/gpt-image-key", { method: "DELETE" });
+      const r = await fetch("/api/settings/gpt-image-key", {
+        method: "DELETE",
+        headers,
+      });
       if (!r.ok) throw new Error(await r.text());
       appendLog("已清除 GPT-image-2 Key。\n");
       await loadServerSettings();
@@ -1422,115 +1367,18 @@ export function useOneMixApp() {
     serverSettings?.has_dashscope_key,
   ]);
 
-  const appendOcrFiles = useCallback((files: File[]) => {
-    if (files.length === 0) return;
-    setOcrImages((prev) => [...prev, ...files]);
-    const newItems = files.map((file) => ({
-      file,
-      url: URL.createObjectURL(file),
-    }));
-    setOcrImageItems((prev) => [...prev, ...newItems]);
+  const appendMergedText = useCallback((next: string) => {
+    setMergedText((prev) => {
+      const base = prev.trimEnd();
+      return base ? `${base}\n\n${next}` : next;
+    });
   }, []);
 
-  const onOpenOcrModal = useCallback(() => {
-    setShowOcrModal(true);
-  }, []);
-
-  const onCloseOcrModal = useCallback(() => {
-    setShowOcrModal(false);
-  }, []);
-
-  const onOcrDragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsOcrDragOver(true);
-  }, []);
-
-  const onOcrDragOver = useCallback(
-    (e: DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      if (!isOcrDragOver) setIsOcrDragOver(true);
-    },
-    [isOcrDragOver],
-  );
-
-  const onOcrDragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-      setIsOcrDragOver(false);
-    }
-  }, []);
-
-  const onOcrDrop = useCallback(
-    (e: DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      setIsOcrDragOver(false);
-      if (e.dataTransfer.files) {
-        const files = Array.from(e.dataTransfer.files).filter((f) =>
-          f.type.startsWith("image/"),
-        );
-        appendOcrFiles(files);
-      }
-    },
-    [appendOcrFiles],
-  );
-
-  const onOcrFileInputChange = useCallback(
-    (fileList: FileList | null) => {
-      const files = Array.from(fileList || []);
-      appendOcrFiles(files);
-    },
-    [appendOcrFiles],
-  );
-
-  const onRemoveOcrImageAt = useCallback((index: number) => {
-    setOcrImages((prev) => prev.filter((_, i) => i !== index));
-    setOcrImageItems((prev) => prev.filter((_, i) => i !== index));
-  }, []);
-
-  const onOcrRecognize = useCallback(async () => {
-    setBusy(true);
-    try {
-      const chunks: string[] = [];
-      for (const file of ocrImages) {
-        const formData = new FormData();
-        formData.append("image", file);
-        const r = await fetch("/api/ocr", {
-          method: "POST",
-          headers,
-          body: formData,
-        });
-        if (!r.ok) {
-          throw new Error((await r.text()) || "OCR failed");
-        }
-        const data = (await r.json()) as { text?: string };
-        const text = (data.text || "").trim();
-        if (text) {
-          chunks.push(text);
-        }
-      }
-      setOcrResult(chunks.join("\n\n"));
-    } catch (err) {
-      console.error("OCR error:", err);
-      setOcrResult(
-        `OCR识别失败：${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      setBusy(false);
-    }
-  }, [headers, ocrImages]);
-
-  const onConfirmOcr = useCallback(() => {
-    const next = ocrResult.trim();
-    if (next) {
-      setMergedText((prev) => {
-        const base = prev.trimEnd();
-        return base ? `${base}\n\n${next}` : next;
-      });
-    }
-    setShowOcrModal(false);
-    setOcrImages([]);
-    setOcrImageItems([]);
-    setOcrResult("");
-  }, [ocrResult]);
+  const ocrModal = useOcrModal({
+    headers,
+    setBusy,
+    onAppendText: appendMergedText,
+  });
 
   const onOpenPreview = useCallback((url: string, name: string) => {
     setPreviewImageUrl(url);
@@ -1541,77 +1389,20 @@ export function useOneMixApp() {
     setPreviewImageUrl(null);
   }, []);
 
-  const onStep2DragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsStep2DragOver(true);
-  }, []);
-
-  const onStep2DragOver = useCallback(
-    (e: DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      if (!isStep2DragOver) setIsStep2DragOver(true);
-    },
-    [isStep2DragOver],
-  );
-
-  const onStep2DragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-      setIsStep2DragOver(false);
-    }
-  }, []);
-
-  const onStep3DragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsStep3DragOver(true);
-  }, []);
-
-  const onStep3DragOver = useCallback(
-    (e: DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      if (!isStep3DragOver) setIsStep3DragOver(true);
-    },
-    [isStep3DragOver],
-  );
-
-  const onStep3DragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-      setIsStep3DragOver(false);
-    }
-  }, []);
-
   const onStep3Drop = useCallback(
     (e: DragEvent<HTMLDivElement>) => {
-      setIsStep3DragOver(false);
+      step3Drag.setIsDragOver(false);
       void onDropToWhites(e, "detail");
     },
-    [onDropToWhites],
+    [onDropToWhites, step3Drag],
   );
-
-  const onStep4DragEnter = useCallback((e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsStep4DragOver(true);
-  }, []);
-
-  const onStep4DragOver = useCallback(
-    (e: DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      if (!isStep4DragOver) setIsStep4DragOver(true);
-    },
-    [isStep4DragOver],
-  );
-
-  const onStep4DragLeave = useCallback((e: DragEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-      setIsStep4DragOver(false);
-    }
-  }, []);
 
   const onStep4Drop = useCallback(
     (e: DragEvent<HTMLDivElement>) => {
-      setIsStep4DragOver(false);
+      step4Drag.setIsDragOver(false);
       void onDropToWhites(e, "video");
     },
-    [onDropToWhites],
+    [onDropToWhites, step4Drag],
   );
 
   const onNMainInputChange = useCallback((value: string) => {
@@ -1650,245 +1441,20 @@ export function useOneMixApp() {
     }
   }, []);
 
-  const onOpenMainImageLibrary = useCallback(() => {
-    setActiveImageTab("generated");
-    setSelectedMainImages([]);
-    setShowMainImageLibrary(true);
-  }, []);
-
-  const onCloseMainImageLibrary = useCallback(() => {
-    setShowMainImageLibrary(false);
-  }, []);
-
-  const onMainImageTabGenerated = useCallback(() => {
-    if (activeImageTab !== "generated") {
-      setSelectedMainImages([]);
-      setActiveImageTab("generated");
-    }
-  }, [activeImageTab]);
-
-  const onMainImageTabUploaded = useCallback(() => {
-    if (activeImageTab !== "uploaded") {
-      setSelectedMainImages([]);
-      setActiveImageTab("uploaded");
-    }
-  }, [activeImageTab]);
-
-  const onToggleMainImageSelection = useCallback(
-    (index: number) => {
-      if (selectedMainImages.includes(index)) {
-        setSelectedMainImages(selectedMainImages.filter((i) => i !== index));
-      } else {
-        setSelectedMainImages([...selectedMainImages, index]);
-      }
-    },
-    [selectedMainImages],
-  );
-
-  const onConfirmMainImageLibrary = useCallback(async () => {
-    if (activeImageTab === "generated") {
-      const selectedImageIndices = [...selectedMainImages];
-      if (selectedImageIndices.length > 0) {
-        const fetchedItems = await Promise.all(
-          selectedImageIndices.map(async (index) => {
-            const selected = generatedMainItems[index];
-            if (!selected) return null;
-            const resp = await fetch(selected.imageUrl, { headers });
-            if (!resp.ok) throw new Error(await resp.text());
-            const blob = await resp.blob();
-            const ext = blob.type.includes("png") ? "png" : "jpg";
-            const file = new File(
-              [blob],
-              `generated_${selected.displayIndex}.${ext}`,
-              { type: blob.type || "image/jpeg" },
-            );
-            return {
-              file,
-              url: URL.createObjectURL(file),
-            };
-          }),
-        );
-        const newItems = fetchedItems.filter(Boolean) as WhiteImageItem[];
-
-        setDetailWhiteFiles((prev) => [
-          ...prev,
-          ...newItems.map((item) => item.file),
-        ]);
-        setDetailWhiteImageItems((prev) => [...prev, ...newItems]);
-        setDetailWhiteViewDescs((prev) => [
-          ...prev,
-          ...selectedImageIndices.map(() => ""),
-        ]);
-      }
-    } else {
-      const selectedImages = selectedMainImages
-        .map((index) => {
-          const item = whiteImageItems[index];
-          if (!item) return null;
-          const newUrl = URL.createObjectURL(item.file);
-          return {
-            file: item.file,
-            url: newUrl,
-          };
-        })
-        .filter(Boolean) as WhiteImageItem[];
-
-      if (selectedImages.length > 0) {
-        setDetailWhiteFiles((prev) => [
-          ...prev,
-          ...selectedImages.map((item) => item.file),
-        ]);
-        setDetailWhiteImageItems((prev) => [...prev, ...selectedImages]);
-        setDetailWhiteViewDescs((prev) => [
-          ...prev,
-          ...selectedImages.map(() => ""),
-        ]);
-      }
-    }
-
-    setSelectedMainImages([]);
-    setShowMainImageLibrary(false);
-  }, [
-    activeImageTab,
-    generatedMainItems,
+  const imageLibraries = useImageLibraries({
     headers,
-    selectedMainImages,
     whiteImageItems,
-  ]);
-
-  const onMainResultDragStart = useCallback(
-    (e: DragEvent<HTMLElement>, imageUrl: string, displayIndex: number) => {
-      e.dataTransfer.setData("text/plain", imageUrl);
-      e.dataTransfer.setData("text/onemix-result-url", imageUrl);
-      e.dataTransfer.setData(
-        "text/onemix-result-name",
-        `主图_${displayIndex}.jpg`,
-      );
-    },
-    [],
-  );
-
-  const onDetailResultDragStart = useCallback(
-    (e: DragEvent<HTMLElement>, imageUrl: string, displayIndex: number) => {
-      e.dataTransfer.setData("text/plain", imageUrl);
-      e.dataTransfer.setData("text/onemix-result-url", imageUrl);
-      e.dataTransfer.setData(
-        "text/onemix-result-name",
-        `详情图_${displayIndex}.jpg`,
-      );
-    },
-    [],
-  );
-
-  const onVideoResultDragStart = useCallback(
-    (e: DragEvent<HTMLElement>, imageUrl: string, displayIndex: number) => {
-      e.dataTransfer.setData("text/plain", imageUrl);
-      e.dataTransfer.setData("text/onemix-result-url", imageUrl);
-      e.dataTransfer.setData(
-        "text/onemix-result-name",
-        `视频_${displayIndex}.mp4`,
-      );
-    },
-    [],
-  );
-
-  const onOpenDetailImageLibrary = useCallback(() => {
-    setActiveDetailImageTab("detail");
-    setSelectedDetailImages([]);
-    setShowDetailImageLibrary(true);
-  }, []);
-
-  const onCloseDetailImageLibrary = useCallback(() => {
-    setShowDetailImageLibrary(false);
-  }, []);
-
-  const onDetailImageTabChange = useCallback(
-    (tab: "main" | "detail" | "uploaded") => {
-      if (activeDetailImageTab !== tab) {
-        setSelectedDetailImages([]);
-        setActiveDetailImageTab(tab);
-      }
-    },
-    [activeDetailImageTab],
-  );
-
-  const onToggleDetailImageSelection = useCallback(
-    (index: number) => {
-      if (selectedDetailImages.includes(index)) {
-        setSelectedDetailImages(selectedDetailImages.filter((i) => i !== index));
-      } else {
-        setSelectedDetailImages([...selectedDetailImages, index]);
-      }
-    },
-    [selectedDetailImages],
-  );
-
-  const onConfirmDetailImageLibrary = useCallback(async () => {
-    const selectedImageIndices = [...selectedDetailImages];
-    if (selectedImageIndices.length === 0) {
-      setShowDetailImageLibrary(false);
-      return;
-    }
-
-    const appendItems = (newItems: WhiteImageItem[]) => {
-      if (!newItems.length) return;
-      setVideoRefFiles((prev) => [...prev, ...newItems.map((item) => item.file)]);
-      setVideoRefImageItems((prev) => [...prev, ...newItems]);
-    };
-
-    try {
-      if (activeDetailImageTab === "main" || activeDetailImageTab === "detail") {
-        const source =
-          activeDetailImageTab === "main"
-            ? generatedMainItems
-            : generatedDetailItems;
-        const prefix = activeDetailImageTab === "main" ? "main" : "detail";
-        const fetchedItems = await Promise.all(
-          selectedImageIndices.map(async (index) => {
-            const selected = source[index];
-            if (!selected) return null;
-            const resp = await fetch(selected.imageUrl, { headers });
-            if (!resp.ok) throw new Error(await resp.text());
-            const blob = await resp.blob();
-            const ext = blob.type.includes("png") ? "png" : "jpg";
-            const file = new File(
-              [blob],
-              `${prefix}_${selected.displayIndex}.${ext}`,
-              { type: blob.type || "image/jpeg" },
-            );
-            return { file, url: URL.createObjectURL(file) };
-          }),
-        );
-        appendItems(fetchedItems.filter(Boolean) as WhiteImageItem[]);
-      } else {
-        const selectedImages = selectedImageIndices
-          .map((index) => {
-            const item = detailWhiteImageItems[index];
-            if (!item) return null;
-            return {
-              file: item.file,
-              url: URL.createObjectURL(item.file),
-            };
-          })
-          .filter(Boolean) as WhiteImageItem[];
-        appendItems(selectedImages);
-      }
-    } catch (e) {
-      appendLog(`从图库添加参考图失败：${e}`);
-      toast.error("添加参考图失败");
-    }
-
-    setSelectedDetailImages([]);
-    setShowDetailImageLibrary(false);
-  }, [
-    activeDetailImageTab,
-    appendLog,
     detailWhiteImageItems,
-    generatedDetailItems,
     generatedMainItems,
-    headers,
-    selectedDetailImages,
-  ]);
+    generatedDetailItems,
+    onAppendDetailFiles: detailCol.appendFiles,
+    onAppendVideoRefFiles: videoCol.appendFiles,
+    appendLog,
+  });
+
+  const onMainResultDragStart = useMemo(() => createResultDragStart("主图", "jpg"), []);
+  const onDetailResultDragStart = useMemo(() => createResultDragStart("详情图", "jpg"), []);
+  const onVideoResultDragStart = useMemo(() => createResultDragStart("视频", "mp4"), []);
 
   const getRefWhiteItems = useCallback(
     (slot: SlotRow) => {
@@ -1912,6 +1478,11 @@ export function useOneMixApp() {
   );
 
   return {
+    accessToken,
+    accessTokenInput,
+    setAccessTokenInput,
+    authRequired,
+    authenticated,
     apiKey,
     setApiKey,
     arkKey,
@@ -1975,31 +1546,21 @@ export function useOneMixApp() {
     collapseVideoPanel,
     setCollapseVideoPanel,
     serverSettings,
-    isStep2DragOver,
-    isStep3DragOver,
-    isStep4DragOver,
+    isStep2DragOver: step2Drag.isDragOver,
+    isStep3DragOver: step3Drag.isDragOver,
+    isStep4DragOver: step4Drag.isDragOver,
     showSettings,
     setShowSettings,
     showLog,
     setShowLog,
     resultViewMode,
     setResultViewMode,
-    showOcrModal,
-    ocrImages,
-    ocrImageItems,
-    ocrResult,
-    setOcrResult,
-    isOcrDragOver,
     currentStep,
     setCurrentStep,
     editingKey,
     setEditingKey,
-    showMainImageLibrary,
-    selectedMainImages,
-    activeImageTab,
-    showDetailImageLibrary,
-    selectedDetailImages,
-    activeDetailImageTab,
+    ...ocrModal,
+    ...imageLibraries,
     mainSlots,
     detailSlots,
     videoSlots,
@@ -2036,52 +1597,34 @@ export function useOneMixApp() {
     batchUpdateSlotImageSize,
     onRefineSlotPrompt,
     onGenerate,
+    onCancelJob,
     onDownloadZip,
     onDownloadAllPackage,
     onDownloadOneResult,
+    onSaveAccessToken,
+    onClearAccessToken,
     onSaveKeyToServer,
     onClearServerKey,
     onSaveArkKeyToServer,
     onClearArkServerKey,
     onSaveGptImageKeyToServer,
     onClearGptImageServerKey,
-    onOpenOcrModal,
-    onCloseOcrModal,
-    onOcrDragEnter,
-    onOcrDragOver,
-    onOcrDragLeave,
-    onOcrDrop,
-    onOcrFileInputChange,
-    onRemoveOcrImageAt,
-    onOcrRecognize,
-    onConfirmOcr,
     onOpenPreview,
     onClosePreview,
-    onStep2DragEnter,
-    onStep2DragOver,
-    onStep2DragLeave,
-    onStep3DragEnter,
-    onStep3DragOver,
-    onStep3DragLeave,
+    onStep2DragEnter: step2Drag.onDragEnter,
+    onStep2DragOver: step2Drag.onDragOver,
+    onStep2DragLeave: step2Drag.onDragLeave,
+    onStep3DragEnter: step3Drag.onDragEnter,
+    onStep3DragOver: step3Drag.onDragOver,
+    onStep3DragLeave: step3Drag.onDragLeave,
     onStep3Drop,
-    onStep4DragEnter,
-    onStep4DragOver,
-    onStep4DragLeave,
+    onStep4DragEnter: step4Drag.onDragEnter,
+    onStep4DragOver: step4Drag.onDragOver,
+    onStep4DragLeave: step4Drag.onDragLeave,
     onStep4Drop,
     onNMainInputChange,
     onNDetailInputChange,
     onNVideoInputChange,
-    onOpenMainImageLibrary,
-    onCloseMainImageLibrary,
-    onMainImageTabGenerated,
-    onMainImageTabUploaded,
-    onToggleMainImageSelection,
-    onConfirmMainImageLibrary,
-    onOpenDetailImageLibrary,
-    onCloseDetailImageLibrary,
-    onDetailImageTabChange,
-    onToggleDetailImageSelection,
-    onConfirmDetailImageLibrary,
     onMainResultDragStart,
     onDetailResultDragStart,
     onVideoResultDragStart,

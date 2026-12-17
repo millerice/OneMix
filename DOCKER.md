@@ -69,6 +69,13 @@ docker compose up --build -d
 |------|------|
 | `DASHSCOPE_API_KEY` | DashScope 路线 |
 | `ARK_API_KEY` | `doubao_seedream_5` 等需 ARK Key 时必填 |
+| `OPENAI_API_KEY` | 可选，GPT-image-2 使用 |
+| `ONEMIX_ACCESS_TOKEN` | 服务端访问令牌（支持逗号分隔多个）；**公网部署强烈建议设置**。前端在右上角「设置」中填写 |
+| `ONEMIX_CORS_ORIGINS` | 允许跨域的 Origin（逗号分隔）；默认仅允许本机 `5173`/`8767`。填 `*` 时自动关闭 `credentials` |
+| `ONEMIX_TRUST_PROXY` | 是否信任反代 `X-Forwarded-For` / `X-Real-IP` 作为限流客户端 IP（Compose 默认 `1`） |
+| `ONEMIX_RATE_LIMIT_PER_MIN` | 全局 API 限流（次/分钟/IP，默认 `180`，`0` 为关闭） |
+| `ONEMIX_HEAVY_RATE_LIMIT_PER_MIN` | 生成/OCR/规划等高成本接口限流（次/分钟/IP，默认 `30`，`0` 为关闭） |
+| `ONEMIX_JOB_WORKERS` | 后台生成任务并发线程数（默认 `4`） |
 | `ONEMIX_WEB_PORT` | 宿主机访问前端的端口，默认 `5173` |
 | `PIP_INDEX_URL` | 构建 **api** 镜像时 pip 使用的索引，默认清华镜像；海外可改为 `https://pypi.org/simple` |
 
