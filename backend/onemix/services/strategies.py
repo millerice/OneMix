@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-VL_MODEL_DEFAULT = "qwen-vl-plus"
+# qwen-vl-plus 已于 2026-10-10 下线；OCR、竞品归纳和带参考图的提示词规划改用仍可用的视觉理解模型
+VL_MODEL_DEFAULT = "qwen3-vl-plus"
 # 关键信息提取：轻量快模型
 EXTRACT_TEXT_MODEL = "qwen-flash"
 # 纯文本改写/翻译仍用 qwen-max；提示词规划改为 VL，可结合参考图
@@ -14,14 +15,21 @@ PLANNER_MAX_REF_IMAGES = 8
 BG_GENERATION_MODEL = "wanx-background-generation-v2"
 T2I_MODEL_DEFAULT = "wanx2.1-t2i-turbo"
 
-DOUBAO_SEEDREAM_MODEL = "doubao-seedream-5-0-260128"
+DOUBAO_SEEDREAM_MODEL = "doubao-seedream-5-0-pro-260628"
+DOUBAO_SEEDREAM_4_0_MODEL = "doubao-seedream-4-0-20260415"
+# 已关闭的推理接入点 → 当前可调用的同系列模型
+CLOSED_SEEDREAM_MODEL_REMAP: dict[str, str] = {
+    "doubao-seedream-5-0-260128": DOUBAO_SEEDREAM_MODEL,
+    "doubao-seedream-4-5-251128": DOUBAO_SEEDREAM_MODEL,
+    "doubao-seedream-4-0-250828": DOUBAO_SEEDREAM_4_0_MODEL,
+}
 DOUBAO_SEEDREAM_MODELS: dict[str, str] = {
-    # 历史别名 → 5.0 lite
-    "doubao_seedream_5": "doubao-seedream-5-0-260128",
-    "doubao_seedream_5_lite": "doubao-seedream-5-0-260128",
-    "doubao_seedream_5_pro": "doubao-seedream-5-0-pro-260628",
-    "doubao_seedream_4_5": "doubao-seedream-4-5-251128",
-    "doubao_seedream_4_0": "doubao-seedream-4-0-250828",
+    # 历史别名：原 5.0 lite / 4.5 接入点已关闭，改走当前默认 pro
+    "doubao_seedream_5": DOUBAO_SEEDREAM_MODEL,
+    "doubao_seedream_5_lite": DOUBAO_SEEDREAM_MODEL,
+    "doubao_seedream_5_pro": DOUBAO_SEEDREAM_MODEL,
+    "doubao_seedream_4_5": DOUBAO_SEEDREAM_MODEL,
+    "doubao_seedream_4_0": DOUBAO_SEEDREAM_4_0_MODEL,
 }
 
 DOUBAO_SEEDANCE_MODEL = "doubao-seedance-2-0-mini-260615"
@@ -117,8 +125,9 @@ def resolve_doubao_model(strategy: str) -> str:
         mid = strategy[4:].strip()
         if not mid:
             raise RuntimeError("动态豆包策略缺少 model id")
-        return mid
-    return DOUBAO_SEEDREAM_MODELS.get(strategy) or DOUBAO_SEEDREAM_MODEL
+        return CLOSED_SEEDREAM_MODEL_REMAP.get(mid, mid)
+    mid = DOUBAO_SEEDREAM_MODELS.get(strategy) or DOUBAO_SEEDREAM_MODEL
+    return CLOSED_SEEDREAM_MODEL_REMAP.get(mid, mid)
 
 
 def resolve_qwen_image_model(strategy: str) -> str:

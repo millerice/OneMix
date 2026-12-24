@@ -43,8 +43,42 @@ function choice(
   };
 }
 
-/** Seedream 5.0 lite：官方方式 1 仅 2K/3K；推荐像素见火山文档附表 */
-const SEEDREAM_5_LITE_2K: ImageSizeChoice[] = [
+/** Seedream 5.0 pro / flash / 5.5：官方分辨率映射 */
+const SEEDREAM_5_PRO_1K: ImageSizeChoice[] = [
+  choice("1:1", 1024, 1024),
+  choice("4:3", 1152, 864),
+  choice("3:4", 864, 1152),
+  choice("16:9", 1424, 800),
+  choice("9:16", 800, 1424),
+  choice("3:2", 1248, 832),
+  choice("2:3", 832, 1248),
+  choice("21:9", 1568, 672),
+];
+
+const SEEDREAM_5_PRO_2K: ImageSizeChoice[] = [
+  choice("1:1", 2048, 2048),
+  choice("4:3", 2368, 1776),
+  choice("3:4", 1776, 2368),
+  choice("16:9", 2816, 1584),
+  choice("9:16", 1584, 2816),
+  choice("3:2", 2496, 1664),
+  choice("2:3", 1664, 2496),
+  choice("21:9", 3136, 1344),
+];
+
+/** Seedream 4.0（doubao-seedream-4-0-20260415）官方分辨率映射 */
+const SEEDREAM_4_1K: ImageSizeChoice[] = [
+  choice("1:1", 1024, 1024),
+  choice("4:3", 1152, 864),
+  choice("3:4", 864, 1152),
+  choice("16:9", 1280, 720),
+  choice("9:16", 720, 1280),
+  choice("3:2", 1248, 832),
+  choice("2:3", 832, 1248),
+  choice("21:9", 1512, 648),
+];
+
+const SEEDREAM_4_2K: ImageSizeChoice[] = [
   choice("1:1", 2048, 2048),
   choice("4:3", 2304, 1728),
   choice("3:4", 1728, 2304),
@@ -55,55 +89,16 @@ const SEEDREAM_5_LITE_2K: ImageSizeChoice[] = [
   choice("21:9", 3136, 1344),
 ];
 
-const SEEDREAM_5_LITE_3K: ImageSizeChoice[] = [
-  choice("1:1", 3072, 3072),
-  choice("4:3", 3456, 2592),
-  choice("3:4", 2592, 3456),
-  choice("16:9", 4096, 2304),
-  choice("9:16", 2304, 4096),
-  choice("3:2", 3744, 2496),
-  choice("2:3", 2496, 3744),
-  choice("21:9", 4704, 2016),
-];
-
-/** Seedream 4.5：方式 1 为 2K/4K；2K 推荐像素见官方附表 */
-const SEEDREAM_4_5_2K: ImageSizeChoice[] = [
-  choice("1:1", 2048, 2048),
-  choice("4:3", 2304, 1728),
-  choice("3:4", 1728, 2304),
-  choice("16:9", 2560, 1440),
-  choice("9:16", 1440, 2560),
-  choice("3:2", 2496, 1664),
-  choice("2:3", 1664, 2496),
-  choice("21:9", 3024, 1296),
-];
-
-/** Seedream 4.0 / 4.5 文档中的 4K 推荐宽高 */
 const SEEDREAM_4_4K: ImageSizeChoice[] = [
   choice("1:1", 4096, 4096),
-  choice("4:3", 4694, 3520),
+  choice("4:3", 4704, 3520),
+  choice("3:4", 3520, 4704),
+  choice("16:9", 5504, 3040),
+  choice("9:16", 3040, 5504),
   choice("3:2", 4992, 3328),
-  choice("16:9", 5404, 3040),
-  choice("21:9", 6198, 2656),
+  choice("2:3", 3328, 4992),
+  choice("21:9", 6240, 2656),
 ];
-
-/** Seedream 4.0：方式 1 为 1K/2K/4K */
-const SEEDREAM_4_1K: ImageSizeChoice[] = [choice("1:1", 1024, 1024)];
-
-const SEEDREAM_4_2K: ImageSizeChoice[] = [
-  choice("1:1", 2048, 2048),
-  choice("4:3", 2304, 1728),
-  choice("3:2", 2496, 1664),
-  choice("16:9", 2560, 1440),
-  choice("21:9", 3024, 1296),
-];
-
-/**
- * Seedream 5.0 pro：官方方式 1 为 1K/2K；精确像素总像素上限约 2048×2048。
- * 1K/2K 推荐组合沿用同系列 4.0 文档表（同属 Seedream size 体系）。
- */
-const SEEDREAM_5_PRO_1K = SEEDREAM_4_1K;
-const SEEDREAM_5_PRO_2K = SEEDREAM_4_2K;
 
 /**
  * qwen-image-2.0 系列：无 1K/2K 档位缩写；官方推荐分辨率（宽*高）。
@@ -117,21 +112,6 @@ const QWEN_IMAGE_2_RECOMMENDED: ImageSizeChoice[] = [
   choice("3:4", 1728, 2368, "3:4 · 1728×2368"),
 ];
 
-const PROFILE_SEEDREAM_5_LITE: ModelImageSizeProfile = {
-  sizeFormat: "seedream",
-  resolutions: [
-    { value: "2K", label: "2K" },
-    { value: "3K", label: "3K" },
-  ],
-  sizesByResolution: {
-    "2K": SEEDREAM_5_LITE_2K,
-    "3K": SEEDREAM_5_LITE_3K,
-  },
-  defaultResolution: "2K",
-  defaultAspect: "1:1",
-  source: "Volcengine Seedream 5.0 lite size（2K/3K + 推荐宽高）",
-};
-
 const PROFILE_SEEDREAM_5_PRO: ModelImageSizeProfile = {
   sizeFormat: "seedream",
   resolutions: [
@@ -144,22 +124,7 @@ const PROFILE_SEEDREAM_5_PRO: ModelImageSizeProfile = {
   },
   defaultResolution: "2K",
   defaultAspect: "1:1",
-  source: "Volcengine Seedream 5.0 pro size（1K/2K）",
-};
-
-const PROFILE_SEEDREAM_4_5: ModelImageSizeProfile = {
-  sizeFormat: "seedream",
-  resolutions: [
-    { value: "2K", label: "2K" },
-    { value: "4K", label: "4K" },
-  ],
-  sizesByResolution: {
-    "2K": SEEDREAM_4_5_2K,
-    "4K": SEEDREAM_4_4K,
-  },
-  defaultResolution: "2K",
-  defaultAspect: "1:1",
-  source: "Volcengine Seedream 4.5 size（2K/4K + 推荐宽高）",
+  source: "Volcengine Seedream 5.0 pro 分辨率映射（1K/2K）",
 };
 
 const PROFILE_SEEDREAM_4_0: ModelImageSizeProfile = {
@@ -176,7 +141,7 @@ const PROFILE_SEEDREAM_4_0: ModelImageSizeProfile = {
   },
   defaultResolution: "2K",
   defaultAspect: "1:1",
-  source: "Volcengine Seedream 4.0 size（1K/2K/4K + 推荐宽高）",
+  source: "Volcengine Seedream 4.0 分辨率映射（1K/2K/4K）",
 };
 
 const PROFILE_QWEN_IMAGE_2: ModelImageSizeProfile = {
@@ -218,10 +183,11 @@ export const PROFILE_SEEDANCE_VIDEO: ModelImageSizeProfile = {
 };
 
 const STRATEGY_SIZE_PROFILES: Record<string, ModelImageSizeProfile> = {
-  doubao_seedream_5: PROFILE_SEEDREAM_5_LITE,
-  doubao_seedream_5_lite: PROFILE_SEEDREAM_5_LITE,
+  // lite / 4.5 接入点已关闭，尺寸表与实际调用的 pro 对齐
+  doubao_seedream_5: PROFILE_SEEDREAM_5_PRO,
+  doubao_seedream_5_lite: PROFILE_SEEDREAM_5_PRO,
   doubao_seedream_5_pro: PROFILE_SEEDREAM_5_PRO,
-  doubao_seedream_4_5: PROFILE_SEEDREAM_4_5,
+  doubao_seedream_4_5: PROFILE_SEEDREAM_5_PRO,
   doubao_seedream_4_0: PROFILE_SEEDREAM_4_0,
   doubao_seedance_2_mini: PROFILE_SEEDANCE_VIDEO,
   doubao_seedance_2_fast: PROFILE_SEEDANCE_VIDEO,
@@ -231,8 +197,8 @@ const STRATEGY_SIZE_PROFILES: Record<string, ModelImageSizeProfile> = {
   qwen_image_2_0: PROFILE_QWEN_IMAGE_2,
 };
 
-/** 未登记策略时的回退：Seedream 5.0 lite（当前默认策略能力） */
-export const FALLBACK_IMAGE_SIZE_PROFILE = PROFILE_SEEDREAM_5_LITE;
+/** 未登记策略时的回退：Seedream 5.0 pro（当前默认策略能力） */
+export const FALLBACK_IMAGE_SIZE_PROFILE = PROFILE_SEEDREAM_5_PRO;
 
 export function getModelImageSizeProfile(strategy: string): ModelImageSizeProfile {
   return STRATEGY_SIZE_PROFILES[strategy] ?? FALLBACK_IMAGE_SIZE_PROFILE;

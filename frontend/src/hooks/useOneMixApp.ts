@@ -597,7 +597,7 @@ export function useOneMixApp() {
       const label =
         target === "main" ? "主图" : target === "detail" ? "详情图" : "视频";
       appendLog(
-        `已结合 ${planWhites.length} 张参考图生成${label} ${raw.length} 个提示词（qwen-vl-plus）。`,
+        `已结合 ${planWhites.length} 张参考图生成${label} ${raw.length} 个提示词（qwen3-vl-plus）。`,
       );
     } catch (e) {
       const label =

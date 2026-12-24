@@ -11,7 +11,39 @@ def _choices(*items: tuple[str, int, int]) -> list[_SizeChoice]:
     return list(items)
 
 
-_SEEDREAM_5_LITE_2K = _choices(
+# Seedream 5.0 pro / flash / 5.5：官方分辨率映射（图片生成教程）
+_SEEDREAM_5_PRO_1K = _choices(
+    ("1:1", 1024, 1024),
+    ("4:3", 1152, 864),
+    ("3:4", 864, 1152),
+    ("16:9", 1424, 800),
+    ("9:16", 800, 1424),
+    ("3:2", 1248, 832),
+    ("2:3", 832, 1248),
+    ("21:9", 1568, 672),
+)
+_SEEDREAM_5_PRO_2K = _choices(
+    ("1:1", 2048, 2048),
+    ("4:3", 2368, 1776),
+    ("3:4", 1776, 2368),
+    ("16:9", 2816, 1584),
+    ("9:16", 1584, 2816),
+    ("3:2", 2496, 1664),
+    ("2:3", 1664, 2496),
+    ("21:9", 3136, 1344),
+)
+# Seedream 4.0（doubao-seedream-4-0-20260415）官方分辨率映射
+_SEEDREAM_4_1K = _choices(
+    ("1:1", 1024, 1024),
+    ("4:3", 1152, 864),
+    ("3:4", 864, 1152),
+    ("16:9", 1280, 720),
+    ("9:16", 720, 1280),
+    ("3:2", 1248, 832),
+    ("2:3", 832, 1248),
+    ("21:9", 1512, 648),
+)
+_SEEDREAM_4_2K = _choices(
     ("1:1", 2048, 2048),
     ("4:3", 2304, 1728),
     ("3:4", 1728, 2304),
@@ -21,40 +53,15 @@ _SEEDREAM_5_LITE_2K = _choices(
     ("2:3", 1664, 2496),
     ("21:9", 3136, 1344),
 )
-_SEEDREAM_5_LITE_3K = _choices(
-    ("1:1", 3072, 3072),
-    ("4:3", 3456, 2592),
-    ("3:4", 2592, 3456),
-    ("16:9", 4096, 2304),
-    ("9:16", 2304, 4096),
-    ("3:2", 3744, 2496),
-    ("2:3", 2496, 3744),
-    ("21:9", 4704, 2016),
-)
-_SEEDREAM_4_5_2K = _choices(
-    ("1:1", 2048, 2048),
-    ("4:3", 2304, 1728),
-    ("3:4", 1728, 2304),
-    ("16:9", 2560, 1440),
-    ("9:16", 1440, 2560),
-    ("3:2", 2496, 1664),
-    ("2:3", 1664, 2496),
-    ("21:9", 3024, 1296),
-)
 _SEEDREAM_4_4K = _choices(
     ("1:1", 4096, 4096),
-    ("4:3", 4694, 3520),
+    ("4:3", 4704, 3520),
+    ("3:4", 3520, 4704),
+    ("16:9", 5504, 3040),
+    ("9:16", 3040, 5504),
     ("3:2", 4992, 3328),
-    ("16:9", 5404, 3040),
-    ("21:9", 6198, 2656),
-)
-_SEEDREAM_4_1K = _choices(("1:1", 1024, 1024))
-_SEEDREAM_4_2K = _choices(
-    ("1:1", 2048, 2048),
-    ("4:3", 2304, 1728),
-    ("3:2", 2496, 1664),
-    ("16:9", 2560, 1440),
-    ("21:9", 3024, 1296),
+    ("2:3", 3328, 4992),
+    ("21:9", 6240, 2656),
 )
 _QWEN_IMAGE_2_REC = _choices(
     ("1:1", 2048, 2048),
@@ -67,10 +74,11 @@ _QWEN_IMAGE_2_REC = _choices(
 # strategy -> (size_format, default_res, default_aspect, sizes_by_res)
 # size_format: "x" | "*"
 _STRATEGY_SIZE_PROFILES: dict[str, tuple[str, str, str, dict[str, list[_SizeChoice]]]] = {
-    "doubao_seedream_5": ("x", "2K", "1:1", {"2K": _SEEDREAM_5_LITE_2K, "3K": _SEEDREAM_5_LITE_3K}),
-    "doubao_seedream_5_lite": ("x", "2K", "1:1", {"2K": _SEEDREAM_5_LITE_2K, "3K": _SEEDREAM_5_LITE_3K}),
-    "doubao_seedream_5_pro": ("x", "2K", "1:1", {"1K": _SEEDREAM_4_1K, "2K": _SEEDREAM_4_2K}),
-    "doubao_seedream_4_5": ("x", "2K", "1:1", {"2K": _SEEDREAM_4_5_2K, "4K": _SEEDREAM_4_4K}),
+    # lite / 4.5 接入点已关闭，尺寸表与实际调用的 pro 对齐
+    "doubao_seedream_5": ("x", "2K", "1:1", {"1K": _SEEDREAM_5_PRO_1K, "2K": _SEEDREAM_5_PRO_2K}),
+    "doubao_seedream_5_lite": ("x", "2K", "1:1", {"1K": _SEEDREAM_5_PRO_1K, "2K": _SEEDREAM_5_PRO_2K}),
+    "doubao_seedream_5_pro": ("x", "2K", "1:1", {"1K": _SEEDREAM_5_PRO_1K, "2K": _SEEDREAM_5_PRO_2K}),
+    "doubao_seedream_4_5": ("x", "2K", "1:1", {"1K": _SEEDREAM_5_PRO_1K, "2K": _SEEDREAM_5_PRO_2K}),
     "doubao_seedream_4_0": ("x", "2K", "1:1", {"1K": _SEEDREAM_4_1K, "2K": _SEEDREAM_4_2K, "4K": _SEEDREAM_4_4K}),
     "qwen_image_2_0_pro": ("*", "rec", "1:1", {"rec": _QWEN_IMAGE_2_REC}),
     "qwen_image_2_0_pro_2026_06_22": ("*", "rec", "1:1", {"rec": _QWEN_IMAGE_2_REC}),
@@ -81,7 +89,7 @@ _STRATEGY_SIZE_PROFILES: dict[str, tuple[str, str, str, dict[str, list[_SizeChoi
 def _profile_for_strategy(strategy: str) -> tuple[str, str, str, dict[str, list[_SizeChoice]]]:
     return _STRATEGY_SIZE_PROFILES.get(
         strategy,
-        _STRATEGY_SIZE_PROFILES["doubao_seedream_5_lite"],
+        _STRATEGY_SIZE_PROFILES["doubao_seedream_5_pro"],
     )
 
 

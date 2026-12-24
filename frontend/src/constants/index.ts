@@ -198,8 +198,8 @@ export const VIDEO_PLAN_TEMPLATE = `你是一个专业的电商短视频创意�
 
 请根据以上要求，为用户生成商品短视频提示词。`;
 
-/** 默认：豆包 Seedream 5.0 lite（支持图生图，开通门槛通常更低） */
-export const DEFAULT_STRATEGY = "doubao_seedream_5_lite";
+/** 默认：豆包 Seedream 5.0 pro（支持图生图；原 5.0 lite 接入点已关闭） */
+export const DEFAULT_STRATEGY = "doubao_seedream_5_pro";
 
 /** 步骤四默认：即梦 Seedance 2.0 mini */
 export const DEFAULT_VIDEO_STRATEGY = "doubao_seedance_2_mini";
@@ -248,15 +248,6 @@ export const STRATEGY_GROUPS: StrategyGroup[] = [
     label: "豆包大模型",
     models: [
       {
-        value: "doubao_seedream_5_lite",
-        label: "Doubao Seedream 5.0 lite",
-        modelId: "doubao-seedream-5-0-260128",
-        key: "ark",
-        supportsI2i: true,
-        description:
-          "支持图生图；速度与质量更均衡，适合日常批量出图与性价比优先场景。",
-      },
-      {
         value: "doubao_seedream_5_pro",
         label: "Doubao Seedream 5.0 pro",
         modelId: "doubao-seedream-5-0-pro-260628",
@@ -266,18 +257,9 @@ export const STRATEGY_GROUPS: StrategyGroup[] = [
           "支持图生图；旗舰画质与精细控制，适合高要求电商主图与多参考图场景。",
       },
       {
-        value: "doubao_seedream_4_5",
-        label: "Doubao Seedream 4.5",
-        modelId: "doubao-seedream-4-5-251128",
-        key: "ark",
-        supportsI2i: true,
-        description:
-          "支持图生图；细节与复杂场景表现更强，适合构图复杂的商品画面。",
-      },
-      {
         value: "doubao_seedream_4_0",
         label: "Doubao Seedream 4.0",
-        modelId: "doubao-seedream-4-0-250828",
+        modelId: "doubao-seedream-4-0-20260415",
         key: "ark",
         supportsI2i: true,
         description: "支持图生图；稳定通用，适合快速试稿与日常电商出图。",
@@ -363,11 +345,23 @@ export const DEFAULT_QWEN_IMAGE_DESCRIPTION =
 /** 扁平列表（兼容旧引用）；含历史别名 */
 export const STRATEGIES: Strategy[] = [
   ...STRATEGY_GROUPS.flatMap((g) => g.models),
-  // 历史策略值：兼容已保存任务 / 旧前端
+  // 历史策略值：兼容已保存任务 / 旧前端；实际请求会改走仍可用的接入点
   {
     value: "doubao_seedream_5",
-    label: "Doubao Seedream 5.0 lite",
-    modelId: "doubao-seedream-5-0-260128",
+    label: "Doubao Seedream 5.0 pro",
+    modelId: "doubao-seedream-5-0-pro-260628",
+    key: "ark",
+  },
+  {
+    value: "doubao_seedream_5_lite",
+    label: "Doubao Seedream 5.0 pro",
+    modelId: "doubao-seedream-5-0-pro-260628",
+    key: "ark",
+  },
+  {
+    value: "doubao_seedream_4_5",
+    label: "Doubao Seedream 5.0 pro",
+    modelId: "doubao-seedream-5-0-pro-260628",
     key: "ark",
   },
   {

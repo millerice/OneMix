@@ -3,6 +3,28 @@
 from __future__ import annotations
 
 
+# 图生图时放在提示词最前，避免超过 2000 字被截断后丢失。来自保真对比中的 B 组指令。
+SEEDREAM_PACKAGING_PRESERVE_PREFIX = (
+    "以参考图中的商品包装为唯一商品主体。"
+    "必须严格保持包装外形、颜色、Logo、全部印刷文字、图案、材质和比例与参考图一致，"
+    "不得改写、翻译、增删、模糊或重绘包装上的任何文字和图案。"
+    "只改变背景、场景、光影和构图，不要改变商品本身。"
+)
+
+
+def apply_seedream_packaging_preserve(prompt: str, *, has_reference: bool) -> str:
+    """有参考图时，在生图提示词开头加上包装保真指令；已包含则不重复。"""
+    src = (prompt or "").strip()
+    if not has_reference:
+        return src
+    prefix = SEEDREAM_PACKAGING_PRESERVE_PREFIX
+    if prefix in src:
+        return src
+    if not src:
+        return prefix
+    return f"{prefix}{src}"
+
+
 QWEN_MAX_PROMPT_SYSTEM_CONSTRAINT = (
     "请生成一段用于AI绘画的提示词，描述商品场景。"
     "请使用中文短语，不写长句，"
