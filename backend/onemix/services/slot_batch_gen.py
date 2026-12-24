@@ -217,6 +217,7 @@ def run_slot_batch_gen(
                     image=image_data_url,
                     model=dashscope_svc.resolve_doubao_model(eff_strategy),
                     size=model_size,
+                    watermark=False,
                 )
             elif dashscope_svc.is_seedance_strategy(eff_strategy):
                 if not ark_api_key:

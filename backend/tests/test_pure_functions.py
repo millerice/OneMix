@@ -131,6 +131,78 @@ class TestRefPaths(unittest.TestCase):
             self.assertEqual(out[0]["ref_image_path"], str(w1.resolve()))
             self.assertEqual(out[1]["ref_image_path"], str(w1.resolve()))
 
+    def test_vl_default_uses_live_qwen3_model(self) -> None:
+        from onemix.services.strategies import PLANNER_VL_MODEL, VL_MODEL_DEFAULT
+
+        self.assertEqual(VL_MODEL_DEFAULT, "qwen3-vl-plus")
+        self.assertEqual(PLANNER_VL_MODEL, VL_MODEL_DEFAULT)
+        self.assertNotEqual(VL_MODEL_DEFAULT, "qwen-vl-plus")
+
+    def test_seedream_watermark_defaults_off(self) -> None:
+        import inspect
+
+        sig = inspect.signature(dashscope_svc.doubao_seedream_generate_first_url)
+        self.assertIs(sig.parameters["watermark"].default, False)
+
+    def test_closed_seedream_models_remap_to_live_endpoints(self) -> None:
+        self.assertEqual(
+            dashscope_svc.resolve_doubao_model("doubao_seedream_5_lite"),
+            "doubao-seedream-5-0-pro-260628",
+        )
+        self.assertEqual(
+            dashscope_svc.resolve_doubao_model("doubao_seedream_5_pro"),
+            "doubao-seedream-5-0-pro-260628",
+        )
+        self.assertEqual(
+            dashscope_svc.resolve_doubao_model("doubao_seedream_4_5"),
+            "doubao-seedream-5-0-pro-260628",
+        )
+        self.assertEqual(
+            dashscope_svc.resolve_doubao_model("doubao_seedream_4_0"),
+            "doubao-seedream-4-0-20260415",
+        )
+        self.assertEqual(
+            dashscope_svc.resolve_doubao_model("ark:doubao-seedream-5-0-260128"),
+            "doubao-seedream-5-0-pro-260628",
+        )
+        self.assertEqual(
+            dashscope_svc.resolve_doubao_model("unknown"),
+            "doubao-seedream-5-0-pro-260628",
+        )
+
+    def test_seedream_pro_detail_keeps_portrait_size(self) -> None:
+        self.assertEqual(
+            dashscope_svc.format_model_size(
+                strategy="doubao_seedream_5_pro",
+                resolution="2K",
+                aspect_ratio="9:16",
+            ),
+            "1584x2816",
+        )
+
+    def test_seedream_packaging_preserve_prefixes_reference_prompt(self) -> None:
+        from onemix.services.prompt_templates import (
+            SEEDREAM_PACKAGING_PRESERVE_PREFIX,
+            apply_seedream_packaging_preserve,
+        )
+
+        scene = "清晨阳光洒在浅色石板上，猫粮包装袋居中放置。"
+        out = apply_seedream_packaging_preserve(scene, has_reference=True)
+        self.assertTrue(out.startswith(SEEDREAM_PACKAGING_PRESERVE_PREFIX))
+        self.assertTrue(out.endswith(scene))
+        self.assertEqual(
+            apply_seedream_packaging_preserve(out, has_reference=True),
+            out,
+        )
+        self.assertEqual(
+            apply_seedream_packaging_preserve(scene, has_reference=False),
+            scene,
+        )
+        long_scene = "场景" * 1200
+        clipped = apply_seedream_packaging_preserve(long_scene, has_reference=True)[:2000]
+        self.assertTrue(clipped.startswith(SEEDREAM_PACKAGING_PRESERVE_PREFIX))
+        self.assertEqual(len(clipped), 2000)
+
     def test_count_generation_steps(self) -> None:
         jobs = [
             {"list_index": 0, "export_path": "/tmp/a.jpg"},

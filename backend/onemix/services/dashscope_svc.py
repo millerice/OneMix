@@ -83,16 +83,12 @@ logger = logging.getLogger(__name__)
 
 # model_id → 精选策略值（不含历史别名，避免一对多冲突）
 _DOUBAO_MODEL_TO_STRATEGY: dict[str, str] = {
-    "doubao-seedream-5-0-260128": "doubao_seedream_5_lite",
     "doubao-seedream-5-0-pro-260628": "doubao_seedream_5_pro",
-    "doubao-seedream-4-5-251128": "doubao_seedream_4_5",
-    "doubao-seedream-4-0-250828": "doubao_seedream_4_0",
+    "doubao-seedream-4-0-20260415": "doubao_seedream_4_0",
 }
 
 _DOUBAO_STRATEGY_LABELS: dict[str, str] = {
-    "doubao_seedream_5_lite": "Doubao Seedream 5.0 lite",
     "doubao_seedream_5_pro": "Doubao Seedream 5.0 pro",
-    "doubao_seedream_4_5": "Doubao Seedream 4.5",
     "doubao_seedream_4_0": "Doubao Seedream 4.0",
 }
 
@@ -188,6 +184,12 @@ def _ark_seedream_inference_open(*, api_key: str, model_id: str) -> bool | None:
         return False
     if r.status_code == 200:
         return True
+    if (
+        code == "InvalidEndpoint.ClosedEndpoint"
+        or "ClosedEndpoint" in text
+        or "currently closed" in text
+    ):
+        return False
     if code in ("InvalidParameter", "MissingParameter", "InvalidArgument"):
         return True
     if r.status_code == 400:
@@ -584,7 +586,7 @@ def plan_background_prompts_for_slots(
     为每张待生成图产出「背景」向 ref_prompt（主体仍以上传主图为依据，勿在文案中替换商品本体）。
 
     返回 [(kind, index, prompt), ...]，kind 为 'main' / 'detail' / 'video'，index 从 1 开始。
-    若提供 ref_image_paths，则用 VL（qwen-vl-plus）结合参考图规划；否则回退纯文本 qwen-max。
+    若提供 ref_image_paths，则用 VL（qwen3-vl-plus）结合参考图规划；否则回退纯文本 qwen-max。
     """
     strategy_notes = {
         "background_v2": (
@@ -601,20 +603,20 @@ def plan_background_prompts_for_slots(
             "因此 MAIN 行强调多角度视角词与商品结构描述；DETAIL 行强调背景融合友好的环境/氛围词。"
         ),
         "doubao_seedream_5": (
-            "当前生成策略：豆包 Seedream 5.0 lite。\n"
-            "提示词强调中文可执行描述，关注构图、光影、场景与质感；保持商品主体一致。"
+            "当前生成策略：豆包 Seedream 5.0 pro。\n"
+            "提示词可更精细（材质、光影、文字排版）；强调主体一致性与电商主图专业感。"
         ),
         "doubao_seedream_5_lite": (
-            "当前生成策略：豆包 Seedream 5.0 lite。\n"
-            "提示词强调中文可执行描述，关注构图、光影、场景与质感；保持商品主体一致。"
+            "当前生成策略：豆包 Seedream 5.0 pro。\n"
+            "提示词可更精细（材质、光影、文字排版）；强调主体一致性与电商主图专业感。"
         ),
         "doubao_seedream_5_pro": (
             "当前生成策略：豆包 Seedream 5.0 pro。\n"
             "提示词可更精细（材质、光影、文字排版）；强调主体一致性与电商主图专业感。"
         ),
         "doubao_seedream_4_5": (
-            "当前生成策略：豆包 Seedream 4.5。\n"
-            "提示词强调细节与复杂场景可读性，保持商品主体一致。"
+            "当前生成策略：豆包 Seedream 5.0 pro。\n"
+            "提示词可更精细（材质、光影、文字排版）；强调主体一致性与电商主图专业感。"
         ),
         "doubao_seedream_4_0": (
             "当前生成策略：豆包 Seedream 4.0。\n"
@@ -1000,7 +1002,7 @@ def doubao_seedream_generate_first_url(
     prompt: str,
     image: str | None = None,
     size: str = "2K",
-    watermark: bool = True,
+    watermark: bool = False,
     model: str | None = None,
 ) -> str:
     """调用豆包 Seedream（火山 ARK）REST API 生图，返回首图 URL。"""
@@ -1009,9 +1011,10 @@ def doubao_seedream_generate_first_url(
         "Authorization": f"Bearer {api_key}",
     }
     use_model = model or DOUBAO_SEEDREAM_MODEL
+    use_prompt = prompts.apply_seedream_packaging_preserve(prompt, has_reference=bool(image))
     payload: dict[str, Any] = {
         "model": use_model,
-        "prompt": (prompt or "")[:2000],
+        "prompt": use_prompt[:2000],
         "response_format": "url",
         "size": size,
         "stream": False,

@@ -37,6 +37,7 @@ OneMix Web 聚焦电商上新场景，帮助运营从商品资料中快速生成
 - 任务链路完整：进度轮询、结果预览、单张/批量 ZIP、全部素材一键打包
 - 参考图回流：可把生成图直接设置为下一轮参考图；详情图可从主图库选用，视频可从主图/详情图库选用
 - 模型可切换：阿里百炼（DashScope / Qwen-Image）与火山方舟（Seedream 生图、Seedance 生视频）
+- 默认生图模型为豆包 Seedream 5.0 pro；Seedream 出图默认不加水印，有白底参考图时会要求保持包装外形、Logo 和印刷文字
 
 ## 效果展示
 
@@ -275,6 +276,14 @@ OneMix/
 
 账号尚未开通该视频模型。请到[火山方舟开通管理](https://console.volcengine.com/ark/region:cn-beijing/openManagement)申请开通 Seedance（如 `doubao-seedance-2-0-mini-260615`），审核通过后使用同一 ARK Key 重试。
 
+### Seedream 报接入点已关闭怎么办？
+
+`doubao-seedream-5-0-260128`、`doubao-seedream-4-5-251128`、`doubao-seedream-4-0-250828` 已关闭。当前默认生图模型是 `doubao-seedream-5-0-pro-260628`；旧策略 `doubao_seedream_5_lite` / `doubao_seedream_4_5` 会改走该模型，Seedream 4.0 改走 `doubao-seedream-4-0-20260415`。请在步骤二同步开通状态，并确认账号已开通对应模型。
+
+### 提示词规划或 OCR 报 Model not exist 怎么办？
+
+`qwen-vl-plus` 已下线。当前 OCR、竞品图归纳和带参考图的提示词规划使用 `qwen3-vl-plus`，请确认阿里百炼 Key 可用且该模型已开通。
+
 ### 服务重启后任务记录会丢失吗？
 
 任务记录与每槽位结果已持久化到 SQLite（`jobs` 表），已完成的任务重启后可直接通过 `GET /api/jobs` 或原 `job_id` 查询。重启时若仍有处于 `pending`/`running` 的任务，服务启动会自动将其标记为 `failed` 并保留已完成槽位，可按需重新发起。
@@ -294,6 +303,14 @@ OneMix/
 请注意 GPL-3.0 的**传染性（Copyleft）**要求：若你**分发**（提供安装包、镜像、托管可下载的修改版等）基于本项目的衍生作品，须向接收方提供对应源代码，并以 GPL-3.0 许可。仅在内网自用、不对外分发二进制/镜像时，通常无强制开源义务，具体以 [`LICENSE`](./LICENSE) 及当地法律为准。
 
 ## 近期更新
+
+### 功能优化（2026-12）
+
+- **默认生图模型**：由已关闭的 Seedream 5.0 lite 改为 Seedream 5.0 pro（`doubao-seedream-5-0-pro-260628`）；旧 lite / 4.5 策略自动改走该模型，Seedream 4.0 改为 `doubao-seedream-4-0-20260415`
+- **出图水印**：Seedream 默认关闭 `watermark`
+- **包装保真**：有白底参考图时，在生图提示词开头加入保持包装外形、颜色、Logo 和印刷文字的指令；提示词超过 2000 字时从末尾截断，这段指令会保留
+- **详情尺寸**：Seedream 5.0 pro 的 2K `9:16` 使用官方映射 `1584×2816`
+- **视觉模型**：OCR、竞品归纳和带参考图的提示词规划由已下线的 `qwen-vl-plus` 改为 `qwen3-vl-plus`
 
 ### v0.4（2026-12）
 
